@@ -15,5 +15,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ events: [], more: false, error: true }, { status: 400 });
   }
   const res = await getServices().rt.handle(body);
-  return NextResponse.json(res, { headers: { 'Cache-Control': 'no-store' } });
+  // A server-side failure must look like one (HTTP 500): the client retries those, it never retries a "successful" answer.
+  return NextResponse.json(res, { status: res.error ? 500 : 200, headers: { 'Cache-Control': 'no-store' } });
 }

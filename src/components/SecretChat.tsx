@@ -25,7 +25,6 @@ import {
   Smartphone,
   MessageSquare,
   Flame,
-  Bell,
   PhoneMissed,
   PhoneOutgoing,
   Phone,
@@ -80,9 +79,6 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     deleteForMe,
     deleteForEveryone,
     callHistory,
-    notificationState,
-    enableNotifications,
-    testNotification,
     primeMediaPermissions,
     setChatActive,
     unseenCount,
@@ -123,7 +119,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     const t = setInterval(() => setNowTick(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
-  const [status, setStatus] = useState<{ database: boolean; cloud: { configured: boolean; ok: boolean; error: string | null }; push: boolean } | null>(null);
+  const [status, setStatus] = useState<{ database: boolean; cloud: { configured: boolean; ok: boolean; error: string | null } } | null>(null);
 
   useEffect(() => {
     if (!showSettings) return;
@@ -142,20 +138,14 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     setChatActive(active, messagesOnScreen);
   }, [active, messagesOnScreen, setChatActive]);
 
-  // Notifications are on by default: browsers only allow the permission prompt after a tap, so ask on the first tap
-  // once the chat is open (and again on later visits until the person answers).
+  // Camera + microphone are asked together on the first tap once the chat is open (browsers only allow the prompt after a tap).
   useEffect(() => {
     if (!active) return;
-    // One go on the first tap: notifications, and camera + microphone together. Each prompt is skipped when already answered.
-    const ask = () => {
-      // Not chained: a prompt that is simply ignored must never stop the other one from being asked.
-      if (notificationState === 'default') enableNotifications();
-      primeMediaPermissions();
-    };
     // `click` (not pointerdown): on phones the browser only counts a finished tap as a real user gesture.
+    const ask = () => primeMediaPermissions();
     document.addEventListener('click', ask, { once: true });
     return () => document.removeEventListener('click', ask);
-  }, [active, notificationState, enableNotifications, primeMediaPermissions]);
+  }, [active, primeMediaPermissions]);
 
   // Blur + report when someone tries to screenshot while chat or a call is on screen
   useScreenProtection(active && (Boolean(partnerId) || callState !== 'idle'), reportScreenshot);
@@ -742,7 +732,6 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
                     state={!status ? 'wait' : !status.cloud.configured ? 'off' : status.cloud.ok ? 'ok' : 'bad'}
                     detail={!status ? 'Checking…' : !status.cloud.configured ? 'Not configured' : status.cloud.ok ? 'Connected' : status.cloud.error || 'Unreachable'}
                   />
-                  <Row label="Notifications" state={!status ? 'wait' : status.push ? 'ok' : 'off'} detail={!status ? 'Checking…' : status.push ? 'Enabled' : 'Not configured'} />
                 </>
               );
             })()}
@@ -779,43 +768,6 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="bg-slate-900/60 border border-slate-800/80 rounded-2xl p-4 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300 flex items-center gap-2">
-                <Bell className="w-4 h-4 text-indigo-400" /> Notifications on this device
-              </span>
-              <span
-                className={
-                  notificationState === 'granted'
-                    ? 'text-emerald-400'
-                    : notificationState === 'denied'
-                      ? 'text-rose-400'
-                      : 'text-slate-400'
-                }
-              >
-                {notificationState === 'granted'
-                  ? 'Allowed'
-                  : notificationState === 'denied'
-                    ? 'Blocked'
-                    : notificationState === 'unsupported'
-                      ? 'Not available here'
-                      : 'Not asked yet'}
-              </span>
-            </div>
-            <button
-              onClick={testNotification}
-              className="w-full py-3 rounded-2xl bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 text-xs font-medium flex items-center justify-center gap-2 active:scale-[0.99]"
-            >
-              <Bell className="w-4 h-4" />
-              <span>{notificationState === 'granted' ? 'Send test notification' : 'Turn on notifications'}</span>
-            </button>
-            {notificationState === 'denied' && (
-              <p className="text-[11px] text-slate-500 leading-snug">
-                Blocked in the browser. Tap the lock icon next to the address, open Notifications and choose Allow.
-              </p>
-            )}
           </div>
 
           {callHistory.length > 0 && (

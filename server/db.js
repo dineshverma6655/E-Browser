@@ -1,4 +1,4 @@
-// PostgreSQL layer: users, permanent pairings, offline message queue, call logs, push subscriptions.
+// PostgreSQL layer: users, permanent pairings, offline message queue, call logs.
 const crypto = require('crypto');
 const { Pool } = require('pg');
 
@@ -61,18 +61,35 @@ function createPool() {
   }
   const useSsl = process.env.DATABASE_SSL === 'true';
   // Serverless: every function instance keeps only a couple of connections (the pooler hands them out).
-  return new Pool({
+  const pool = new Pool({
     connectionString: url,
     ssl: useSsl ? { rejectUnauthorized: false } : undefined,
     max: Number(process.env.DB_POOL_MAX) || 3,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 8_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
   });
+  // An idle pooled connection that the pooler / network dropped emits 'error'. Without a listener Node treats that as an
+  // uncaught exception and the whole function instance (and every request on it) dies.
+  pool.on('error', (e) => console.warn('> pg idle client error:', e && e.message));
+  return pool;
 }
+
+// A connection that died while the function was frozen is only noticed when it is used. Every statement here is a single
+// idempotent statement, so running it once more on a fresh connection is safe.
+const DEAD_CONNECTION = /Connection terminated|ECONNRESET|EPIPE|ETIMEDOUT|ECONNREFUSED|server closed the connection|timeout exceeded when trying to connect/i;
 
 // `pool` can be injected (tests); otherwise built from env.
 function createDb(pool = createPool()) {
-  const q = (text, params) => pool.query(text, params);
+  const q = async (text, params) => {
+    try {
+      return await pool.query(text, params);
+    } catch (e) {
+      if (e && (DEAD_CONNECTION.test(String(e.message)) || e.code === '57P01' || e.code === '08006' || e.code === '08003')) return pool.query(text, params);
+      throw e;
+    }
+  };
 
   return {
     pool,
@@ -151,25 +168,6 @@ function createDb(pool = createPool()) {
       );
       if (!rows[0]) return null;
       return { online: Boolean(rows[0].online), lastSeen: rows[0].seen ? new Date(rows[0].seen).getTime() : null, visible: rows[0].visible };
-    },
-
-    // The app is on screen (true) or not (false). Coming back restarts the notification window.
-    async setVisible(userId, visible) {
-      await q('UPDATE users SET visible = $2::boolean, notified_at = CASE WHEN $2::boolean THEN NULL ELSE notified_at END WHERE id = $1', [userId, Boolean(visible)]);
-    },
-
-    async clearNotified(userId) {
-      await q('UPDATE users SET notified_at = NULL WHERE id = $1', [userId]);
-    },
-
-    // Atomically claim the right to send ONE notification per window. true = you may send it now.
-    async claimNotify(userId, windowMs) {
-      const r = await q(
-        `UPDATE users SET notified_at = now()
-         WHERE id = $1 AND (notified_at IS NULL OR notified_at < now() - make_interval(secs => $2)) RETURNING 1`,
-        [userId, windowMs / 1000]
-      );
-      return r.rowCount > 0;
     },
 
     // True when this user has not sent a heartbeat for `graceMs`.
@@ -268,7 +266,7 @@ function createDb(pool = createPool()) {
     },
 
     async pendingIds(toId) {
-      const { rows } = await q('SELECT id FROM pending_messages WHERE to_id = $1 ORDER BY created_at LIMIT 100', [toId]);
+      const { rows } = await q('SELECT id FROM pending_messages WHERE to_id = $1 ORDER BY created_at LIMIT 300', [toId]);
       return rows.map((r) => r.id);
     },
 
@@ -351,24 +349,6 @@ function createDb(pool = createPool()) {
         [userId, limit]
       );
       return rows;
-    },
-
-    // ---- web push ----
-    async savePushSubscription(userId, sub) {
-      await q(
-        `INSERT INTO push_subscriptions (endpoint, user_id, keys) VALUES ($1, $2, $3)
-         ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, keys = EXCLUDED.keys`,
-        [sub.endpoint, userId, JSON.stringify(sub.keys || {})]
-      );
-    },
-
-    async getPushSubscriptions(userId) {
-      const { rows } = await q('SELECT endpoint, keys FROM push_subscriptions WHERE user_id = $1', [userId]);
-      return rows.map((r) => ({ endpoint: r.endpoint, keys: r.keys }));
-    },
-
-    async deletePushSubscription(endpoint) {
-      await q('DELETE FROM push_subscriptions WHERE endpoint = $1', [endpoint]);
     },
 
     async close() {

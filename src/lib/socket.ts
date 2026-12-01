@@ -16,6 +16,11 @@ const PUSHER_CLUSTER = process.env.NEXT_PUBLIC_PUSHER_CLUSTER || '';
 const HEARTBEAT_MS = PUSHER_KEY ? 20_000 : 5_000;
 const CALL_HEARTBEAT_MS = 4_000; // ringing / in a call: notice a missed or ended call quickly
 const NO_RETRY = new Set(['start-call', 'pair-with-partner', 'heartbeat']); // not safe to repeat blindly
+// Actions that must never be lost: if the request fails (network gone for a moment) they wait and are sent again as soon as the
+// server answers. The server treats every one of them as repeatable (same message id = stored once).
+const RETRY_EVENTS = new Set(['chat-message', 'messages-seen', 'delete-message', 'reaction', 'media-toggle', 'media-saved', 'screenshot-attempt', 'photo-opened', 'ack-events']);
+// These keep the order the person did them in (one after the other), so message 2 can never overtake message 1.
+const ORDERED_EVENTS = new Set(['chat-message', 'delete-message', 'reaction']);
 const CALL_START = ['incoming-call', 'call-accepted'];
 const CALL_END = ['call-ended', 'call-missed', 'call-declined'];
 
@@ -38,12 +43,23 @@ class RtSocket {
   private beating = false; // a heartbeat request is in flight
   private stamp = ''; // fingerprint of the server state this device last saw (long polling)
   private lastBeatOk = true;
+  private wantOn = false; // the app asked to be connected (connect() called, disconnect() not)
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private callGuard = 0; // until then, "no call on the server" may just mean the start-call request is still in flight
   private partnerId: string | null = null;
   private partnerOnline: boolean | null = null;
   private lastCallId: string | null = null;
   private delivered = new Set<string>(); // chat message ids already handed to the app
   private seenCall = new Set<string>(); // call events already handed to the app (Pusher and the heartbeat can both report one)
+  private failed: Array<[string, any]> = []; // RETRY_EVENTS whose request did not get through
+  private flushing = false;
+  private chain: Promise<unknown> = Promise.resolve(); // keeps ORDERED_EVENTS in order
+  private ackIds: string[] = []; // queued partner events (see dispatch) waiting to be confirmed to the server
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private evSeen = new Set<string>(); // queued partner events already handed to the app
+  private pollAbort: AbortController | null = null; // the long poll in flight, so waking the app can cut it short
+  private pollKicked = false;
+  private registerTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     if (typeof window === 'undefined') return;
@@ -84,7 +100,9 @@ class RtSocket {
       this.callGuard = Date.now() + 8000;
       this.setCallMode(true); // watch the call closely: a missed call must show up within seconds
     }
-    this.run(event, args[0]).then((res) => ack && ack(res ? res.ack : undefined));
+    const go = () => this.run(event, args[0]).then((res) => ack && ack(res ? res.ack : undefined));
+    if (ORDERED_EVENTS.has(event)) this.chain = this.chain.then(go, go);
+    else go();
     return this;
   }
 
@@ -110,6 +128,7 @@ class RtSocket {
   }
 
   connect() {
+    this.wantOn = true;
     if (!PUSHER_KEY) {
       // No Pusher: "connected" simply means the page can reach the server.
       setTimeout(() => this.setConnected(true), 0);
@@ -136,6 +155,9 @@ class RtSocket {
   }
 
   disconnect() {
+    this.wantOn = false;
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.stopHeartbeat();
     this.registered = false;
     this.pusher?.disconnect();
@@ -152,6 +174,17 @@ class RtSocket {
       this.stopHeartbeat();
     }
     this.dispatch(v ? 'connect' : 'disconnect');
+    // Without Pusher nothing reconnects by itself: after a network blip the app used to stay "connecting" until it was
+    // reopened. Keep trying until the server answers again (Pusher's own client does this when Pusher is configured).
+    if (!v && this.wantOn && !PUSHER_KEY) this.scheduleReconnect();
+  }
+
+  private scheduleReconnect() {
+    if (this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.wantOn && !this.connected) this.connect();
+    }, 3000);
   }
 
   private body(event: string, payload: any) {
@@ -166,6 +199,10 @@ class RtSocket {
     const tries = NO_RETRY.has(event) ? 1 : 3;
     const long = event === 'heartbeat' && Boolean(payload && payload.wait);
     for (let i = 0; i < tries; i++) {
+      // A request frozen by the phone (or a dead connection that never answers) must not block the loop or the send queue.
+      const ctl = new AbortController();
+      const limit = setTimeout(() => ctl.abort(), long ? 20_000 : body.length > 200_000 ? 60_000 : 20_000);
+      if (long) this.pollAbort = ctl;
       try {
         const r = await fetch('/api/rt', {
           method: 'POST',
@@ -173,24 +210,77 @@ class RtSocket {
           body,
           keepalive: !long && body.length < 60_000,
           cache: 'no-store',
-          signal: long ? AbortSignal.timeout(20_000) : undefined, // a request frozen by the phone must not block the loop
+          signal: ctl.signal,
         });
         if (r.status >= 500) throw new Error(`HTTP ${r.status}`);
         return (await r.json()) as Reply;
       } catch {
+        if (long && this.pollKicked) return null; // cut short on purpose: no retry, no sleep
         if (i < tries - 1) await sleep(700 * (i + 1));
+      } finally {
+        clearTimeout(limit);
+        if (long && this.pollAbort === ctl) this.pollAbort = null;
       }
     }
     return null;
   }
 
+  // Wait (at most `ms`) until the server has accepted this device's sign-in.
+  private async untilRegistered(ms: number) {
+    const end = Date.now() + ms;
+    while (!this.registered && Date.now() < end) await sleep(100);
+    return this.registered;
+  }
+
+  // Sign-in failed (server error / no network): try again shortly, whichever realtime mode is used.
+  private retryRegister() {
+    if (this.registerTimer || !this.wantOn || !this.creds) return;
+    this.registerTimer = setTimeout(() => {
+      this.registerTimer = null;
+      if (this.wantOn && this.connected && !this.registered && this.creds) this.run('register-user', { userId: this.creds.userId, secret: this.creds.secret });
+    }, 3000);
+  }
+
+  // Send again, in order, everything that did not get through earlier.
+  private async flushFailed() {
+    if (this.flushing || !this.failed.length) return;
+    this.flushing = true;
+    try {
+      const list = this.failed.splice(0);
+      for (let i = 0; i < list.length; i++) {
+        const res = await this.run(list[i][0], list[i][1]);
+        if (!res) {
+          // Still no luck: keep the rest (this one was put back by run()) and wait for the next successful contact.
+          this.failed.push(...list.slice(i + 1));
+          break;
+        }
+      }
+    } finally {
+      this.flushing = false;
+    }
+  }
+
   // Send one action, hand back the events the server answered with, and keep going while it has more to deliver.
   private async run(event: string, payload: any): Promise<Reply> {
+    // Pairing needs this device to exist on the server. Right after opening the app the sign-in may still be running.
+    if (event === 'pair-with-partner' && !this.registered && !(await this.untilRegistered(10_000))) {
+      this.dispatch('pair-error', { message: 'Still connecting to the server. Please try again in a moment.' });
+      return null;
+    }
     const res = await this.request(event, payload);
-    if (!res) return null;
+    if (!res) {
+      if (event === 'register-user') this.retryRegister();
+      else if (event === 'pair-with-partner') this.dispatch('pair-error', { message: 'Could not reach the server. Please try again.' });
+      else if (RETRY_EVENTS.has(event)) {
+        this.failed.push([event, payload]);
+        if (this.failed.length > 300) this.failed.shift();
+      }
+      return null;
+    }
     const ids: string[] = [];
     for (const [name, data] of res.events || []) {
       if (name === 'chat-message' && data && typeof data.id === 'string') ids.push(data.id);
+      if (event === 'register-user' && name === 'register-error' && data && (data.code === 'server' || data.code === 'bad-request')) this.retryRegister();
       this.dispatch(name, data);
     }
     if (res.more) {
@@ -202,6 +292,27 @@ class RtSocket {
 
   private dispatch(event: string, data?: any) {
     if (event === 'replaced' && data && data.sessionId && data.sessionId !== this.sessionId) return; // meant for an older tab
+
+    // Without Pusher the partner's small events ("seen", reactions, deletes ...) arrive as queued rows (see server rt.js send()).
+    // Unwrap each one, hand it to the app once, and confirm it so the server can drop it.
+    if (event === 'chat-message' && data && data.rtEvent && typeof data.id === 'string') {
+      this.delivered.add(data.id);
+      trim(this.delivered);
+      if (!this.evSeen.has(data.id)) {
+        this.evSeen.add(data.id);
+        trim(this.evSeen);
+        this.dispatch(data.rtEvent.name, data.rtEvent.data);
+      }
+      this.ackIds.push(data.id);
+      if (!this.ackTimer) {
+        this.ackTimer = setTimeout(() => {
+          this.ackTimer = null;
+          const ids = this.ackIds.splice(0);
+          if (ids.length) this.run('ack-events', { ids });
+        }, 150);
+      }
+      return;
+    }
 
     if (event === 'chat-message' && data && typeof data.id === 'string') {
       this.delivered.add(data.id);
@@ -225,8 +336,10 @@ class RtSocket {
       this.partnerOnline = Boolean(data.isPartnerOnline);
       this.registered = true;
       this.hbFailures = 0;
+      this.lastBeatOk = true; // signing in just proved the server is reachable: the first poll must not wait
       this.subscribe();
       this.scheduleHeartbeat();
+      this.flushFailed(); // anything that could not be sent while the connection was down goes out now
     }
     if (event === 'partner-status' && data) this.partnerOnline = Boolean(data.online);
     if (event === 'pair-success' && data) {
@@ -300,11 +413,29 @@ class RtSocket {
   private kick() {
     if (!this.registered) return;
     this.stopHeartbeat();
+    if (this.beating) {
+      // A long poll may be stuck on a connection the phone froze or lost while the app was away. Cut it and start a fresh one.
+      if (this.pollAbort) {
+        this.pollKicked = true;
+        this.pollAbort.abort();
+      }
+      return; // runBeat() restarts as soon as the cut poll returns
+    }
     this.runBeat();
   }
 
   private async beat() {
-    const res = await this.request('heartbeat', PUSHER_KEY ? {} : { wait: true, stamp: this.stamp });
+    // Long poll: also tell the server which messages we already have, so a NEW message comes back inside this same answer
+    // instead of costing a second round trip.
+    const have = PUSHER_KEY ? undefined : Array.from(this.delivered).slice(-100);
+    const res = await this.request('heartbeat', PUSHER_KEY ? {} : { wait: true, stamp: this.stamp, have });
+    if (!res && this.pollKicked) {
+      // Cut on purpose (app came back to the front): not a failure, ask again right away.
+      this.pollKicked = false;
+      this.lastBeatOk = true;
+      return;
+    }
+    this.pollKicked = false;
     this.lastBeatOk = Boolean(res);
     if (!res) {
       // Without Pusher this is also how a lost connection is noticed.
@@ -316,11 +447,13 @@ class RtSocket {
       this.setConnected(true);
       return;
     }
+    this.flushFailed();
     for (const [name, data] of res.events || []) this.dispatch(name, data);
     if (res.ack) {
       if (typeof res.ack.stamp === 'string') this.stamp = res.ack.stamp;
       this.applyState(res.ack);
     }
+    if (res.more) this.run('sync-pending', { skip: Array.from(this.delivered).slice(-300) });
   }
 
   // Compare the server's truth with what this device knows, and raise whatever was missed.

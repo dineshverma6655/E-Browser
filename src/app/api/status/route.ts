@@ -7,11 +7,10 @@ export const maxDuration = 30;
 
 // Health of every moving part, shown in the app's settings panel.
 export async function GET() {
-  const { db, media, push, publisher } = getServices();
+  const { db, media, publisher } = getServices();
   const out = {
     database: false,
     cloud: { configured: media.enabled, ok: false, error: null as string | null },
-    push: push.enabled,
     realtime: publisher.enabled,
   };
   try {

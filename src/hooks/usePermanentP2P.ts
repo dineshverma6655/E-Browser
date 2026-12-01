@@ -18,7 +18,6 @@ function cameraConstraints(front: boolean): MediaTrackConstraints {
 }
 
 type CallState = 'idle' | 'calling' | 'incoming' | 'connected';
-type NotificationState = 'unsupported' | 'default' | 'granted' | 'denied';
 
 const VIDEO_MAX_BYTES = 500 * 1024 * 1024;
 const MAX_UNSEEN_VIDEOS = 6;
@@ -39,10 +38,17 @@ function uploadWithProgress(url: string, file: Blob, onProgress: (p: number) => 
 }
 
 const ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+// Used until /api/config answers (or if it cannot be reached). The relay entry is what lets two phones on DIFFERENT mobile
+// networks (carrier NAT) still connect; with STUN alone those calls ring but never carry video.
 const DEFAULT_ICE: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
 ];
+
+const CONNECT_TIMEOUT_MS = 40_000; // after both sides agreed to the call, how long the media link may take to come up
+const MAX_RECOVERIES = 4; // how often a live call tries to re-establish a dropped media link before giving up
+const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // A black placeholder video track. Voice calls (and calls where the camera is unavailable) still negotiate a video
 // sender with it, so the camera can be switched on mid-call by replacing this track.
@@ -105,12 +111,6 @@ function createIdentity() {
   return { id, secret };
 }
 
-function urlBase64ToUint8Array(base64: string) {
-  const padding = '='.repeat((4 - (base64.length % 4)) % 4);
-  const raw = atob((base64 + padding).replace(/-/g, '+').replace(/_/g, '/'));
-  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
-}
-
 export function usePermanentP2P() {
   const [myId, setMyId] = useState<string>('');
   const [partnerId, setPartnerId] = useState<string | null>(null);
@@ -120,7 +120,6 @@ export function usePermanentP2P() {
   const [socketConnected, setSocketConnected] = useState<boolean>(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [callHistory, setCallHistory] = useState<CallLogEntry[]>([]);
-  const [notificationState, setNotificationState] = useState<NotificationState>('unsupported');
 
   const [callState, setCallState] = useState<CallState>('idle');
   const [callDuration, setCallDuration] = useState<number>(0);
@@ -145,7 +144,6 @@ export function usePermanentP2P() {
   const peerRef = useRef<any>(null);
   const peerOpenRef = useRef(false);
   const iceRef = useRef<RTCIceServer[]>(DEFAULT_ICE);
-  const vapidRef = useRef<string | null>(null);
   const dataConnRef = useRef<DataConnection | null>(null);
   const activeMediaCallRef = useRef<MediaConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -153,6 +151,10 @@ export function usePermanentP2P() {
   const partnerOnlineRef = useRef(false);
   const callStateRef = useRef<CallState>('idle');
   const callAcceptedRef = useRef(false);
+  const iAmCallerRef = useRef(false); // only the caller (re)dials the media link; the callee just answers
+  const recoverCountRef = useRef(0);
+  const redialTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const redialRef = useRef<(delay?: number) => void>(() => {});
   const callVideoRef = useRef(true);
   const hasRealVideoRef = useRef(false); // true when the local video track is a real camera (not the black placeholder)
   const incomingVideosRef = useRef<Record<string, { parts: Blob[]; buf: ArrayBuffer[]; got: number; total: number; mime: string }>>({});
@@ -160,7 +162,8 @@ export function usePermanentP2P() {
   const knownIdsRef = useRef<Set<string>>(new Set()); // message ids already on screen (avoids duplicates P2P + cloud)
   const unseenRef = useRef<Set<string>>(new Set()); // partner messages on screen but not yet confirmed as seen
   const seenIdsRef = useRef<Set<string>>(new Set()); // my messages the partner has seen
-  const chatActiveRef = useRef(false); // the chat is unlocked and the app is in front (used for notification "presence")
+  const gotIdsRef = useRef<Set<string>>(new Set()); // my messages the partner's phone confirmed it RECEIVED over the direct channel
+  const chatActiveRef = useRef(false); // the chat is unlocked and the app is in front
   // Messages typed while the connection is down (phone network switch, server restart, app waking up). socket.io would
   // flush its own buffer BEFORE we re-register, and the server drops anything from an unregistered socket - so such messages
   // were lost. We keep them here and send them right after the server has accepted our registration.
@@ -352,7 +355,10 @@ export function usePermanentP2P() {
     [tombstone]
   );
 
-  // Text/photo: fast P2P path, but if no "seen" arrives within 4s the server stores it until the partner sees it.
+  // Text/photo: fast P2P path. Two safety nets make sure the partner always gets it:
+  //  - no "received" confirmation within 1.5 s => the direct channel is dead (it can look "open" while it is not): send it
+  //    through the server right away;
+  //  - no "seen" within 4 s => the server also keeps it until the partner has really seen it (they may have closed the chat).
   const sendChat = useCallback((dataMsg: any, message: ChatMessage) => {
     const conn = dataConnRef.current;
     let viaP2P = false;
@@ -364,9 +370,17 @@ export function usePermanentP2P() {
         console.warn('P2P send failed, using relay:', e);
       }
     }
-    const relay = () => emitReliable('chat-message', { message });
+    let relayed = false;
+    const relay = () => {
+      if (relayed) return;
+      relayed = true;
+      emitReliable('chat-message', { message });
+    };
     if (!viaP2P) relay();
-    else setTimeout(() => !seenIdsRef.current.has(message.id) && relay(), 4000);
+    else {
+      setTimeout(() => !gotIdsRef.current.has(message.id) && !seenIdsRef.current.has(message.id) && relay(), 1500);
+      setTimeout(() => !seenIdsRef.current.has(message.id) && relay(), 4000);
+    }
   }, []);
 
   // Partner was offline: the video waits in cloud storage. Download it, keep it locally, then confirm "seen" (which deletes it from the cloud).
@@ -483,6 +497,12 @@ export function usePermanentP2P() {
       clearTimeout(connectTimerRef.current);
       connectTimerRef.current = null;
     }
+    if (redialTimerRef.current) {
+      clearTimeout(redialTimerRef.current);
+      redialTimerRef.current = null;
+    }
+    iAmCallerRef.current = false;
+    recoverCountRef.current = 0;
     callAcceptedRef.current = false;
     hasRealVideoRef.current = false;
     if (activeMediaCallRef.current) {
@@ -504,11 +524,11 @@ export function usePermanentP2P() {
       connectTimerRef.current = null;
       if (callStateRef.current === 'idle') return;
       const ice = activeMediaCallRef.current?.peerConnection?.iceConnectionState || 'not started';
-      console.warn('[call] media did not connect within 25 s. ICE state:', ice);
+      console.warn(`[call] media did not connect within ${CONNECT_TIMEOUT_MS / 1000} s. ICE state:`, ice);
       getSocket().emit('end-call');
       resetCall();
-      setNotice(`The call could not connect (${ice}). The two phones could not reach each other directly. Try the same Wi-Fi, or add a TURN server.`);
-    }, 25000);
+      setNotice(`The call could not connect (${ice}). Check both phones' internet and try again.`);
+    }, CONNECT_TIMEOUT_MS);
   }, [resetCall]);
 
   const attachMediaCall = useCallback(
@@ -519,12 +539,15 @@ export function usePermanentP2P() {
           clearTimeout(connectTimerRef.current);
           connectTimerRef.current = null;
         }
+        recoverCountRef.current = 0; // the link is up: a later drop gets a fresh set of recovery attempts
         setRemoteStream(s);
         updateCallState('connected');
         // Voice call: the partner's video is just a placeholder until they switch their camera on.
         if (!callVideoRef.current) setPartnerMediaStatus((p) => ({ ...p, video: false }));
 
-        // Watchdog: if the media link itself dies (partner hung up without a signal, network gone) end the call here too.
+        // Watchdog. A phone that changes network (Wi-Fi <-> mobile data) or goes through a tunnel drops the media link for a
+        // few seconds. The CALLER re-dials it in the background (the callee simply answers again) instead of hanging up.
+        // The call only ends when the link cannot be brought back.
         const pc = call.peerConnection;
         if (pc) {
           let dropTimer: ReturnType<typeof setTimeout> | null = null;
@@ -532,26 +555,62 @@ export function usePermanentP2P() {
             if (activeMediaCallRef.current === call && callStateRef.current !== 'idle') {
               getSocket().emit('end-call');
               resetCall();
+              setNotice('The call was lost because the connection dropped.');
+            }
+          };
+          const recover = () => {
+            if (activeMediaCallRef.current !== call || callStateRef.current === 'idle') return;
+            if (iAmCallerRef.current) {
+              if (recoverCountRef.current >= MAX_RECOVERIES) return endBecauseDead();
+              recoverCountRef.current++;
+              redialRef.current(0);
+              // If the fresh link does not come up either, check again.
+              dropTimer = setTimeout(() => {
+                if (activeMediaCallRef.current === call) recover();
+              }, 12000);
+            } else {
+              // The callee waits for the caller's new link; if nothing arrives the call is really gone.
+              dropTimer = setTimeout(() => {
+                if (activeMediaCallRef.current === call) endBecauseDead();
+              }, 40000);
             }
           };
           pc.addEventListener('iceconnectionstatechange', () => {
             const st = pc.iceConnectionState;
+            if (activeMediaCallRef.current !== call) return;
             if (dropTimer) clearTimeout(dropTimer);
-            if (st === 'failed' || st === 'closed') endBecauseDead();
+            dropTimer = null;
+            if (st === 'failed' || st === 'closed') recover();
             else if (st === 'disconnected') {
+              // Often heals by itself within a few seconds; only act if it does not.
               dropTimer = setTimeout(() => {
-                if (pc.iceConnectionState === 'disconnected') endBecauseDead();
-              }, 20000);
+                if (activeMediaCallRef.current === call && pc.iceConnectionState !== 'connected' && pc.iceConnectionState !== 'completed') recover();
+              }, 7000);
             }
           });
         }
       });
       call.on('close', () => {
-        if (activeMediaCallRef.current === call) {
-          activeMediaCallRef.current = null;
-          if (callStateRef.current === 'connected') {
+        if (activeMediaCallRef.current !== call) return; // replaced by a newer link, or the call already ended
+        activeMediaCallRef.current = null;
+        if (callStateRef.current === 'connected') {
+          if (iAmCallerRef.current && recoverCountRef.current < MAX_RECOVERIES) {
+            recoverCountRef.current++;
+            redialRef.current(500);
+          } else if (!iAmCallerRef.current) {
+            // Callee: give the caller a moment to bring the link back before hanging up.
+            setTimeout(() => {
+              if (activeMediaCallRef.current === null && callStateRef.current === 'connected') {
+                getSocket().emit('end-call');
+                resetCall();
+              }
+            }, 15000);
+          } else {
             resetCall();
           }
+        } else if (callStateRef.current === 'calling' && iAmCallerRef.current && callAcceptedRef.current) {
+          // The partner's phone was not ready for the link yet (or closed it): try again until the connect timeout.
+          redialRef.current(1500);
         }
       });
       call.on('error', (e) => console.warn('Media call error:', e));
@@ -559,18 +618,81 @@ export function usePermanentP2P() {
     [resetCall, updateCallState]
   );
 
+  // (Re)dial the media link to the partner. Used right after the partner accepted, when the partner's PeerJS signalling
+  // was not reachable yet (peer-unavailable), and to bring a dropped link back during a call.
+  const redial = useCallback(
+    (delay = 0) => {
+      if (redialTimerRef.current) clearTimeout(redialTimerRef.current);
+      redialTimerRef.current = setTimeout(() => {
+        redialTimerRef.current = null;
+        const peer = peerRef.current;
+        const target = partnerRef.current;
+        if (!iAmCallerRef.current || callStateRef.current === 'idle' || !target || !peer || peer.destroyed) return;
+        if (!peerOpenRef.current) {
+          // Signalling is down: bring it back, then try again.
+          try {
+            if (peer.disconnected) peer.reconnect();
+          } catch {
+            /* retried below */
+          }
+          redialRef.current(1000);
+          return;
+        }
+        const old = activeMediaCallRef.current;
+        let next: MediaConnection;
+        try {
+          next = peer.call(target, localStreamRef.current || new MediaStream());
+        } catch (e) {
+          console.warn('[call] dial failed, retrying', e);
+          redialRef.current(1500);
+          return;
+        }
+        attachMediaCall(next);
+        if (old) old.close(); // already replaced as the active link, so its close handler does nothing
+      }, delay);
+    },
+    [attachMediaCall]
+  );
+  redialRef.current = redial;
+
   const setupDataConnection = useCallback(
     (conn: DataConnection) => {
       if (partnerRef.current && conn.peer !== partnerRef.current) {
         conn.close();
         return;
       }
-      dataConnRef.current = conn;
+      // Only a channel that is really OPEN may become the one messages are sent on (an incoming connection announces itself
+      // before it can carry anything, and used to replace a working channel with a dead one).
+      if (conn.open) dataConnRef.current = conn;
+      else {
+        conn.on('open', () => {
+          if (!dataConnRef.current || !dataConnRef.current.open) dataConnRef.current = conn;
+        });
+        // A channel that never opens never reports "closed" either: give up on it and dial again.
+        setTimeout(() => {
+          if (!conn.open) {
+            try {
+              conn.close();
+            } catch {
+              /* already gone */
+            }
+            if (dataConnRef.current === conn) dataConnRef.current = null;
+            if (partnerOnlineRef.current && !dataConnRef.current?.open) connectToPartner();
+          }
+        }, 15000);
+      }
 
       conn.on('data', (data: any) => {
         if (!data) return;
-        if (data.type === 'chat') {
+        if (data.type === 'got') {
+          if (typeof data.id === 'string') gotIdsRef.current.add(data.id);
+        } else if (data.type === 'chat') {
           const id = data.id || String(Date.now());
+          try {
+            conn.send({ type: 'got', id }); // tells the sender this phone has it (so it does not need the server's help)
+          } catch {
+            /* the sender relays it itself */
+          }
           appendMessage({
             id,
             sender: 'peer',
@@ -666,7 +788,7 @@ export function usePermanentP2P() {
         const { default: Peer } = await import('peerjs');
         // Signaling goes through the free public PeerJS Cloud (there is no server of our own any more); the media and the
         // data channel are still direct peer-to-peer.
-        const peer = new Peer(currentMyId, { config: { iceServers: iceRef.current } });
+        const peer = new Peer(currentMyId, { config: { iceServers: iceRef.current, iceCandidatePoolSize: 4 } });
         peerRef.current = peer;
 
         peer.on('open', () => {
@@ -682,8 +804,14 @@ export function usePermanentP2P() {
             return;
           }
           const stream = localStreamRef.current || (await initLocalStream(isFrontRef.current, callVideoRef.current));
+          if ((callStateRef.current as CallState) === 'idle') {
+            incoming.close();
+            return;
+          }
+          const previous = activeMediaCallRef.current; // a re-dial after a network change replaces the old, dead link
           incoming.answer(stream || undefined);
           attachMediaCall(incoming);
+          if (previous && previous !== incoming) previous.close();
         });
 
         peer.on('disconnected', () => {
@@ -696,7 +824,11 @@ export function usePermanentP2P() {
             peerRef.current = null;
             peer.destroy();
             setTimeout(() => initPeerJS(currentMyId), 3000);
-          } else if (err?.type !== 'peer-unavailable') {
+          } else if (err?.type === 'peer-unavailable') {
+            // The partner's signalling connection is not up at this very moment (phone just woke up, network switch). This used
+            // to be swallowed silently, so the call rang, was accepted, and then nothing happened. Dial again shortly.
+            if (iAmCallerRef.current && callAcceptedRef.current && callStateRef.current !== 'idle') redialRef.current(1500);
+          } else {
             console.warn('PeerJS notice:', err);
           }
         });
@@ -709,44 +841,18 @@ export function usePermanentP2P() {
     [attachMediaCall, connectToPartner, initLocalStream, setupDataConnection]
   );
 
+  // Notifications were removed. A device that subscribed to push earlier is unsubscribed so it does not keep a dead registration.
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-    const onMsg = (e: MessageEvent) => {
-      if (e.data && e.data.type === 'push-received') {
-        const w = window as unknown as { __pushReceived?: number };
-        w.__pushReceived = (w.__pushReceived || 0) + 1;
-      }
-    };
-    navigator.serviceWorker.addEventListener('message', onMsg);
-    return () => navigator.serviceWorker.removeEventListener('message', onMsg);
-  }, []);
-
-  // Registers this device for push and makes sure the SERVER stored it. Returns why it failed, if it did.
-  const subscribePush = useCallback(async (): Promise<'ok' | 'unsupported' | 'no-key' | 'failed'> => {
-    try {
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return 'unsupported';
-      if (!vapidRef.current) return 'no-key';
-      const reg = await navigator.serviceWorker.register('/sw.js');
-      await navigator.serviceWorker.ready;
-      let sub = await reg.pushManager.getSubscription();
-      if (!sub) {
-        sub = await reg.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: urlBase64ToUint8Array(vapidRef.current),
-        });
-      }
-      const saved: any = await new Promise((resolve) =>
-        getSocket().timeout(8000).emit('push-subscribe', { subscription: sub!.toJSON() }, (err: any, res: any) => resolve(err ? { ok: false } : res))
-      );
-      return saved && saved.ok ? 'ok' : 'failed';
-    } catch (e) {
-      console.warn('Push subscribe failed:', e);
-      return 'failed';
-    }
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => reg?.pushManager?.getSubscription())
+      .then((sub) => sub?.unsubscribe())
+      .catch(() => {});
   }, []);
 
   // Called by the UI whenever the chat is opened (true) or closed/hidden (false).
-  //  on       = chat unlocked (this is what "present" means for notifications; a call counts as present)
+  //  on       = chat unlocked
   //  onScreen = the messages are actually visible right now (not while only the call video is showing)
   const setChatActive = useCallback(
     (on: boolean, onScreen: boolean = on) => {
@@ -754,21 +860,12 @@ export function usePermanentP2P() {
       chatActiveRef.current = on;
       chatOnScreenRef.current = onScreen;
       const socket = getSocket();
-      if (socket.connected) {
-        socket.emit('visibility', { visible: on && document.visibilityState === 'visible' });
-        if (on && !wasActive) socket.emit('sync-pending'); // bring back anything that was wiped or arrived while the chat was closed
-      }
+      // bring back anything that was wiped or arrived while the chat was closed
+      if (socket.connected && on && !wasActive) socket.emit('sync-pending');
       if (onScreen) flushSeen();
     },
     [flushSeen]
   );
-
-  const enableNotifications = useCallback(async () => {
-    if (typeof Notification === 'undefined') return;
-    const perm = await Notification.requestPermission();
-    setNotificationState(perm as NotificationState);
-    if (perm === 'granted') subscribePush();
-  }, [subscribePush]);
 
   // Ask for camera AND microphone together, once, with a single browser prompt, instead of one prompt per call.
   // Nothing is kept: the stream is stopped at once; the browser just remembers the answer for later calls.
@@ -799,69 +896,11 @@ export function usePermanentP2P() {
     }
   }, []);
 
-  // Settings → "Send test notification": asks for permission if needed, registers this device, then pushes to it and
-  // tells the person in plain words what happened (so a missing notification can be diagnosed without guessing).
-  const testNotification = useCallback(async () => {
-    if (typeof Notification === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      setNotice(
-        /iphone|ipad|ipod/i.test(navigator.userAgent)
-          ? 'On iPhone, notifications only work after you add E-Browser to the Home Screen (Safari → Share → Add to Home Screen) and open it from there.'
-          : 'This browser cannot show notifications.'
-      );
-      return;
-    }
-    let perm = Notification.permission;
-    if (perm === 'default') perm = await Notification.requestPermission();
-    setNotificationState(perm as NotificationState);
-    if (perm === 'denied') {
-      setNotice('Notifications are blocked for this site. Tap the lock icon in the address bar → Notifications → Allow, then try again.');
-      return;
-    }
-    if (perm !== 'granted') return;
-    const sub = await subscribePush();
-    if (sub === 'no-key') return setNotice('The server has no push keys yet (VAPID keys missing in the Vercel environment variables).');
-    if (sub !== 'ok') return setNotice('This device could not be registered for notifications. Close and reopen the app, then try again.');
-    // The service worker tells the page when the push really arrived on this device.
-    const arrived = new Promise<boolean>((resolve) => {
-      const onMsg = (e: MessageEvent) => {
-        if (e.data && e.data.type === 'push-received') {
-          navigator.serviceWorker.removeEventListener('message', onMsg);
-          resolve(true);
-        }
-      };
-      navigator.serviceWorker.addEventListener('message', onMsg);
-      setTimeout(() => {
-        navigator.serviceWorker.removeEventListener('message', onMsg);
-        resolve(false);
-      }, 15000);
-    });
-    const res: any = await new Promise((resolve) =>
-      getSocket().timeout(10000).emit('push-test', {}, (err: any, r: any) => resolve(err ? { ok: false, reason: 'timeout' } : r))
-    );
-    if (!res || !res.ok) {
-      setNotice(res?.reason === 'server-off' ? 'Push is switched off on the server (VAPID keys missing).' : 'Could not reach the server. Try again.');
-    } else if (res.sent > 0) {
-      setNotice('Sent. Waiting for it to arrive on this device…');
-      const got = await arrived;
-      setNotice(
-        got
-          ? 'It reached this device. If you do not see it, open the phone\'s notification panel and check Settings → Notifications for Chrome / E-Browser, and turn off Do Not Disturb / Focus Assist.'
-          : 'The server sent it, but it did not reach this device within 15 seconds. Check your internet, turn off battery saver for Chrome, and allow Chrome to run in the background.'
-      );
-    } else {
-      setNotice('Server found this device but the push service refused it. Turn notifications off and on again.');
-    }
-  }, [subscribePush]);
-
   // 2. Socket + PeerJS lifecycle
   useEffect(() => {
     if (!isReady || !myId) return;
     let cancelled = false;
     const socket = getSocket();
-
-    if (typeof Notification !== 'undefined' && 'serviceWorker' in navigator) {
-      setNotificationState(Notification.permission as NotificationState);
-    }
 
     const onConnect = () => {
       setSocketConnected(true);
@@ -873,14 +912,7 @@ export function usePermanentP2P() {
       updatePartnerOnline(false);
     };
 
-    // Tell the server whether the app is on screen: no notification is sent while it is, one is sent when it is not.
-    const reportVisibility = () => {
-      // "Present" for notification purposes = the chat is open AND on screen.
-      if (socket.connected) socket.emit('visibility', { visible: document.visibilityState === 'visible' && chatActiveRef.current });
-    };
-
     const onRegistered = ({ partnerId: serverPartner, isPartnerOnline: online, partnerLastSeen: seenAt, inCall }: any) => {
-      reportVisibility();
       // Registered: now it is safe to send everything that was typed while we were offline.
       registeredRef.current = true;
       const pending = outboxRef.current.splice(0);
@@ -892,7 +924,6 @@ export function usePermanentP2P() {
       updatePartner(serverPartner || null);
       updatePartnerOnline(Boolean(online));
       if (online) connectToPartner();
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') subscribePush();
     };
 
     const onRegisterError = ({ code }: any) => {
@@ -948,11 +979,11 @@ export function usePermanentP2P() {
     const onCallAccepted = async () => {
       // Caller side: now start the media connection to the partner.
       const target = partnerRef.current;
-      const stream = localStreamRef.current;
       if (!target || !peerRef.current || callStateRef.current !== 'calling') return;
       callAcceptedRef.current = true;
-      const call = peerRef.current.call(target, stream || new MediaStream());
-      attachMediaCall(call);
+      iAmCallerRef.current = true;
+      recoverCountRef.current = 0;
+      redialRef.current(0); // dials now, and keeps retrying if the partner's signalling is not reachable yet
       armConnectTimeout();
     };
 
@@ -973,6 +1004,13 @@ export function usePermanentP2P() {
     const onChat = (msg: any) => {
       // Receipt: a message I sent while I was away has been seen. Show it as mine, with the green dot.
       if (msg.receipt) {
+        // The original bubble is still on screen: just turn it to "seen" instead of adding a second one.
+        const orig = String(msg.id).replace(/^seen-/, '');
+        if (messagesRef.current.some((m) => m.id === orig)) {
+          markSeen([orig]);
+          noteUnseen(msg.id);
+          return;
+        }
         const k = msg.receipt.kind;
         appendMessage({
           id: msg.id,
@@ -1044,34 +1082,56 @@ export function usePermanentP2P() {
     socket.on('call-history', onHistory);
     socket.on('replaced', onReplaced);
 
+    // The PeerJS signalling link (needed to start a call or open the direct chat channel) drops whenever a phone sleeps or
+    // switches network. Bring it back right away when the app returns, and keep checking while it is open.
+    const keepPeerAlive = () => {
+      const p = peerRef.current;
+      if (!p) return;
+      if (p.destroyed) {
+        peerRef.current = null;
+        peerOpenRef.current = false;
+        if (!cancelled) initPeerJS(myId);
+      } else if (p.disconnected) {
+        try {
+          p.reconnect();
+        } catch {
+          /* tried again on the next tick */
+        }
+      }
+    };
+    const peerWatch = setInterval(keepPeerAlive, 5000);
+
     const onVisible = () => {
-      reportVisibility();
       if (document.visibilityState === 'visible') {
         if (!socket.connected) socket.connect();
+        keepPeerAlive();
         flushSeen();
       }
     };
     document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('pagehide', reportVisibility);
 
+    // Messages and pairing must not wait for anything else: sign in to the server straight away. The relay (TURN) list only
+    // matters for calls and the direct channel, so it is loaded alongside and the peer-to-peer part starts when it is there.
+    if (!socket.connected) socket.connect();
+    else onConnect();
     (async () => {
       try {
-        const cfg = await fetch(backendUrl('/api/config')).then((r) => r.json());
+        const cfg = await Promise.race([
+          fetch(backendUrl('/api/config')).then((r) => r.json()),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('config timeout')), 5000)),
+        ]);
         if (Array.isArray(cfg.iceServers) && cfg.iceServers.length) iceRef.current = cfg.iceServers;
-        vapidRef.current = cfg.vapidPublicKey || null;
       } catch {
         /* defaults are fine */
       }
       if (cancelled) return;
       initPeerJS(myId);
-      if (!socket.connected) socket.connect();
-      else onConnect();
     })();
 
     return () => {
       cancelled = true;
+      clearInterval(peerWatch);
       document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('pagehide', reportVisibility);
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('registered', onRegistered);
@@ -1118,7 +1178,6 @@ export function usePermanentP2P() {
     updateMsg,
     attachMediaCall,
     resetCall,
-    subscribePush,
     updateCallState,
     updatePartner,
     updatePartnerOnline,
@@ -1206,7 +1265,18 @@ export function usePermanentP2P() {
       resetCall();
       return;
     }
+    // The caller dials the moment we accept. Make sure our signalling link is up first, otherwise that dial finds nobody.
+    if (!peerOpenRef.current) {
+      try {
+        if (peerRef.current?.disconnected) peerRef.current.reconnect();
+      } catch {
+        /* waited for below */
+      }
+      for (let i = 0; i < 15 && !peerOpenRef.current && callStateRef.current !== 'idle'; i++) await sleepMs(200);
+    }
+    if (callStateRef.current === 'idle') return; // the caller gave up while the camera / link was being prepared
     callAcceptedRef.current = true;
+    iAmCallerRef.current = false;
     updateCallState('connected'); // shows "Connecting…" until the caller's media arrives
     getSocket().emit('accept-call');
     armConnectTimeout();
@@ -1579,7 +1649,6 @@ export function usePermanentP2P() {
     socketConnected,
     notice,
     callHistory,
-    notificationState,
     callState,
     callDuration,
     localStream,
@@ -1604,8 +1673,6 @@ export function usePermanentP2P() {
     saveMedia,
     reportScreenshot,
     clearChat,
-    enableNotifications,
-    testNotification,
     primeMediaPermissions,
     setChatActive,
     unseenCount,

@@ -4,17 +4,14 @@
 // and gets back:                                        { ack, events: [[name, data], ...], more }
 //   - `events` are what the old Socket.io server would have emitted to the SENDER of the request.
 //   - Events for the OTHER person are published to their private Pusher channel (see services.js).
-// Presence, calls and the notification window live in Postgres (see db.js), not in memory.
+// Presence and calls live in Postgres (see db.js), not in memory.
 const { randomUUID } = require('crypto');
-const { nextHeadline } = require('./headlines');
 
 const RING_TIMEOUT_MS = 40_000;
 // A locked phone / network switch stops the heartbeat while the P2P media keeps flowing. Give the user this long to come back.
 const CALL_GRACE_MS = Number(process.env.CALL_GRACE_MS) || 120_000;
 const VIDEO_MAX = 500 * 1024 * 1024; // 500 MB
 const IMAGE_MAX = 500 * 1024 * 1024; // 500 MB
-// Message notifications: at most ONE per recipient per window, however many messages arrive (1 or 100).
-const NOTIFY_WINDOW_MS = (Number(process.env.NOTIFY_WINDOW_MIN) || 10) * 60 * 1000;
 const MAX_UNSEEN_VIDEOS = 6; // a sender may have at most 6 videos the partner has not seen yet
 const IMAGE_MIME = /^image\/(jpeg|png|webp|gif|heic|heif)$/i;
 const VIDEO_MIME = /^video\/[a-z0-9.+-]+$/i;
@@ -26,7 +23,7 @@ const ID_RE = /^P2P-[A-Z0-9]{6,12}$/;
 const BATCH_BYTES = 3 * 1024 * 1024;
 // Long polling (used when there is no Pusher): a heartbeat may wait this long for something to change before answering.
 const WAIT_MS = 6_000;
-const WAIT_STEP_MS = 1_000;
+const WAIT_STEP_MS = 500;
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
 // A reply quotes another message. `mine` is relative to the sender (the receiver flips it).
@@ -40,7 +37,7 @@ function cleanReply(r) {
   };
 }
 
-function createRt({ db, push, media = { enabled: false }, publisher }) {
+function createRt({ db, media = { enabled: false }, publisher }) {
   const pairAttempts = new Map(); // userId -> [timestamps] (best effort, per warm instance)
 
   const rateLimited = (userId) => {
@@ -52,10 +49,19 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
   };
 
   // ---- per-request context ----
-  // send(): to the requester -> goes into the HTTP response; to anyone else -> published on their channel.
+  // send(): to the requester -> goes into the HTTP response; to anyone else -> published on their channel (Pusher).
+  // Without Pusher there is no channel, so the small events a partner must not miss ("seen", reactions, deletes, ...) are
+  // stored in the same queue as messages ("ev-" rows). The partner's long poll sees the new row at once and receives it;
+  // the client confirms with 'ack-events', which removes it. Nothing is lost if the partner is offline: it waits there.
+  const QUEUED_EVENTS = new Set(['messages-seen', 'reaction', 'message-deleted', 'media-saved', 'screenshot-attempt', 'photo-opened', 'media-toggle']);
   const send = (ctx, userId, event, data) => {
     if (userId === ctx.me) ctx.out.push([event, data]);
-    else ctx.jobs.push(publisher.publish(userId, event, data));
+    else if (!publisher.enabled && QUEUED_EVENTS.has(event)) {
+      const id = `ev-${randomUUID()}`;
+      ctx.jobs.push(
+        db.queueMessage(id, userId, ctx.me, { id, timestamp: Date.now(), rtEvent: { name: event, data } }).catch((e) => console.warn('> event queue failed:', e && e.message))
+      );
+    } else ctx.jobs.push(publisher.publish(userId, event, data));
   };
   const background = (ctx, promise) => ctx.jobs.push(promise.catch((e) => console.warn('> background task failed:', e && e.message)));
 
@@ -86,19 +92,6 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       bytes += size;
       send(ctx, userId, 'chat-message', out);
     }
-  };
-
-  const notifyNewMessage = async (ctx, userId) => {
-    const pres = await db.getPresence(userId);
-    if (pres && pres.online && pres.visible !== false) return; // looking at the app right now: no notification needed
-    if (!(await db.claimNotify(userId, NOTIFY_WINDOW_MS))) return;
-    // Looks like a news alert (a real headline). Nothing about the chat: no text, no count, no sender.
-    background(
-      ctx,
-      nextHeadline()
-        .then((body) => push.notify(userId, { type: 'message', title: 'Top stories', body }))
-        .then((r) => console.log(`> message push for ${userId}: devices=${r.total} sent=${r.sent} failed=${r.failed}`))
-    );
   };
 
   // ---- call lifecycle ----
@@ -221,6 +214,11 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
           }
         }
       }
+      // Long-poll clients list the messages they already have: anything new is delivered inside THIS answer.
+      if (Array.isArray(p.have) && st.pending.length) {
+        const have = new Set(p.have.filter((x) => typeof x === 'string').slice(0, 300));
+        if (st.pending.some((id) => !have.has(id))) await redeliver(ctx, me, Array.from(have));
+      }
       return st;
     },
 
@@ -229,7 +227,7 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       await db.markOffline(me);
       const partnerId = await db.getPartner(me);
       const call = await db.getActiveCall(me);
-      // The caller vanished while it was still ringing. (A ringing callee may reopen the app from the push.)
+      // The caller vanished while it was still ringing.
       if (call && call.status === 'ringing' && call.caller === me) {
         await endCall(ctx, call, 'missed', [[call.callee, 'call-ended', {}]]);
       }
@@ -276,12 +274,7 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       }
       const wantVideo = video !== false;
       const id = await db.createCall(me, partnerId, wantVideo);
-      const pres = await db.getPresence(partnerId);
       send(ctx, partnerId, 'incoming-call', { callerId: me, video: wantVideo, id });
-      // Not looking at the app (closed, locked, or another tab): wake the phone.
-      if (!pres || !pres.online || pres.visible === false) {
-        background(ctx, nextHeadline().then((body) => push.notify(partnerId, { type: 'call', title: 'Top stories', body })));
-      }
       return { id };
     },
 
@@ -343,7 +336,7 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       } else {
         clean = {
           id,
-          text: typeof message.text === 'string' ? message.text.slice(0, 4000) : undefined,
+          text: typeof message.text === 'string' ? message.text.slice(0, 20000) : undefined,
           imageUrl: typeof message.imageUrl === 'string' && message.imageUrl.startsWith('data:image/') ? message.imageUrl : undefined,
           replyTo: cleanReply(message.replyTo),
           timestamp,
@@ -354,7 +347,6 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       await db.queueMessage(clean.id, partnerId, me, clean);
       const out = await outbound(clean).catch(() => null);
       if (out) send(ctx, partnerId, 'chat-message', out);
-      await notifyNewMessage(ctx, partnerId); // no-op while the partner is online and looking at the app
     },
 
     // Emoji reaction on a message (null = removed). Pure relay: reactions are not stored.
@@ -380,15 +372,16 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       await redeliver(ctx, me, Array.isArray(p.skip) ? p.skip.filter((x) => typeof x === 'string').slice(0, 500) : []);
     },
 
-    // The client tells us whether the app is on screen. Coming back restarts the notification window.
-    async visibility(ctx, me, { visible } = {}) {
-      await db.setVisible(me, Boolean(visible));
+    // The device handled these queued events ("ev-" rows, see send()): remove them. Only the owner's own rows can match.
+    async 'ack-events'(ctx, me, { ids } = {}) {
+      if (!Array.isArray(ids)) return;
+      const clean = ids.filter((x) => typeof x === 'string' && x.startsWith('ev-')).slice(0, 200);
+      if (clean.length) await db.deleteMessages(me, clean);
     },
 
     // Receiver confirms messages are on screen -> delete from DB and tell the sender ("Seen").
     async 'messages-seen'(ctx, me, { ids } = {}) {
       if (!Array.isArray(ids)) return;
-      await db.clearNotified(me); // seen -> if they leave again, the next message notifies immediately
       const clean = ids.filter((x) => typeof x === 'string').slice(0, 200);
       const removed = await db.deleteMessages(me, clean);
       cleanupMedia(removed);
@@ -400,7 +393,7 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       // with the green "seen" dot, and it disappears once they have seen that.
       const pres = await db.getPresence(partnerId);
       if (!pres || !pres.online) {
-        for (const p of removed) {
+        for (const p of removed || []) {
           if (!p || typeof p.id !== 'string' || p.fromId !== partnerId) continue;
           if (p.id.startsWith('call-') || p.id.startsWith('seen-')) continue;
           const kind = p.media ? (p.media.kind === 'video' ? 'video' : 'photo') : p.imageUrl ? 'photo' : 'text';
@@ -436,19 +429,6 @@ function createRt({ db, push, media = { enabled: false }, publisher }) {
       if (kind === 'video' && (await db.countPendingVideos(me, partnerId)) >= MAX_UNSEEN_VIDEOS) return { error: 'limit' };
       const key = `${me}/${partnerId}/${randomUUID()}`;
       return { key, url: await media.uploadUrl(key, String(mime)) };
-    },
-
-    async 'push-subscribe'(ctx, me, { subscription } = {}) {
-      if (!subscription || typeof subscription.endpoint !== 'string') return { ok: false };
-      await db.savePushSubscription(me, subscription);
-      return { ok: true };
-    },
-
-    // "Send test notification" button in settings: pushes to this user's own devices right now.
-    async 'push-test'(ctx, me) {
-      if (!push.enabled) return { ok: false, reason: 'server-off' };
-      const r = await push.notify(me, { type: 'test', title: 'Top stories', body: await nextHeadline() });
-      return { ok: true, ...r };
     },
   };
   // Small notifications relayed to the partner (saved media, screenshot attempts)

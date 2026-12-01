@@ -1,7 +1,6 @@
 // Shared, lazily created services for the serverless API routes (one set per warm function instance).
 const Pusher = require('pusher');
 const { createDb } = require('./db');
-const { createPush } = require('./push');
 const { createMedia } = require('./media');
 const { createRt } = require('./rt');
 
@@ -45,10 +44,9 @@ function getServices() {
   const g = globalThis;
   if (!g.__eb_services) {
     const db = createDb();
-    const push = createPush(db);
     const media = createMedia();
     const publisher = createPublisher();
-    g.__eb_services = { db, push, media, publisher, rt: createRt({ db, push, media, publisher }) };
+    g.__eb_services = { db, media, publisher, rt: createRt({ db, media, publisher }) };
   }
   return g.__eb_services;
 }
