@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import type { DataConnection, MediaConnection } from 'peerjs';
 import { getSocket } from '@/lib/socket';
 import { backendUrl } from '@/lib/backend';
+import { chatStore } from '@/lib/chatStore';
 import { ChatMessage, PeerMediaStatus, CallLogEntry, ReplyRef } from '@/types';
 
 // Camera request. Phone sensors are 4:3. Asking for 9:16 (720x1280) makes the browser CROP the sensor, which is why faces
@@ -22,7 +23,6 @@ type CallState = 'idle' | 'calling' | 'incoming' | 'connected';
 const VIDEO_MAX_BYTES = 500 * 1024 * 1024;
 const MAX_UNSEEN_VIDEOS = 6;
 const P2P_MAX_BYTES = 150 * 1024 * 1024; // bigger files always go through cloud storage (P2P is fragile at that size)
-const MESSAGE_TTL_MS = 24 * 60 * 60 * 1000;
 const VIDEO_CHUNK = 256 * 1024;
 
 function uploadWithProgress(url: string, file: Blob, onProgress: (p: number) => void, mime?: string): Promise<void> {
@@ -102,6 +102,40 @@ function randomString(len: number, alphabet: string) {
   return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
 }
 
+// "Clear chat" is announced to the partner twice (directly and through the server). The ids of clears already carried out are
+// remembered so the second copy can never wipe messages that were written after the first one.
+const CLEARS_KEY = 'p2p_handled_clears';
+function clearWasHandled(id: string): boolean {
+  try {
+    return (JSON.parse(localStorage.getItem(CLEARS_KEY) || '[]') as string[]).includes(id);
+  } catch {
+    return false;
+  }
+}
+function rememberClear(id: string) {
+  try {
+    const list = (JSON.parse(localStorage.getItem(CLEARS_KEY) || '[]') as string[]).filter((x) => x !== id);
+    list.push(id);
+    localStorage.setItem(CLEARS_KEY, JSON.stringify(list.slice(-40)));
+  } catch {
+    /* storage unavailable: the in-memory guard below still applies */
+  }
+}
+
+// What identifies the saved version of a message (so only changed ones are written again).
+function messageSignature(m: ChatMessage): string {
+  return [
+    m.text || '',
+    m.imageUrl ? m.imageUrl.length + m.imageUrl.slice(-24) : '',
+    m.videoUrl || '',
+    m.status || '',
+    JSON.stringify(m.reactions || {}),
+    m.deleted ? 1 : 0,
+    m.mediaKind || '',
+    m.timestamp,
+  ].join('|');
+}
+
 function createIdentity() {
   const id = `P2P-${randomString(6, ID_ALPHABET)}`;
   const secret = randomString(40, 'abcdefghijklmnopqrstuvwxyz0123456789');
@@ -178,6 +212,16 @@ export function usePermanentP2P() {
       if (outboxRef.current.length > 300) outboxRef.current.shift();
     }
   }, []);
+  // On-device chat history (see lib/chatStore): the pairing it belongs to, what is already saved, and whether loading is done.
+  const storeOwnerRef = useRef<string | null>(null);
+  const storeLoadedRef = useRef<string | null>(null);
+  const clearGenRef = useRef(0); // bumped by every clear, so a history that was still loading cannot bring cleared messages back
+  const storedSigRef = useRef<Map<string, string>>(new Map());
+  const lastOrderRef = useRef('');
+  const [storeTick, setStoreTick] = useState(0);
+  const flushStoreRef = useRef<() => void>(() => {});
+  const remoteClearRef = useRef<(id?: string) => void>(() => {});
+  const handledClearsRef = useRef<Set<string>>(new Set());
   const chatOnScreenRef = useRef(false); // messages are literally on screen (chat list, or the chat sheet during a call) - only then SEEN
   const [unseenCount, setUnseenCount] = useState(0); // partner messages that have arrived but are not on screen yet (call badge)
   const isFrontRef = useRef(true);
@@ -234,9 +278,17 @@ export function usePermanentP2P() {
     });
   }, []);
 
-  // Closing the chat wipes every message/photo/video from memory. The pairing & connection stay untouched.
+  // Wipes every message/photo/video from this phone (memory AND the saved copy). The pairing & connection stay untouched.
+  // Nothing calls this on its own any more except removing the pairing: the chat stays until someone presses "Clear chat".
   const clearChat = useCallback(() => {
     setReplyTarget(null);
+    clearGenRef.current++;
+    const owner = storeOwnerRef.current;
+    if (owner) {
+      storedSigRef.current.clear();
+      lastOrderRef.current = '';
+      chatStore.clear(owner);
+    }
     setMessages((prev) => {
       prev.forEach((m) => {
         if (m.videoUrl && m.videoUrl.startsWith('blob:')) URL.revokeObjectURL(m.videoUrl);
@@ -245,7 +297,6 @@ export function usePermanentP2P() {
       knownIdsRef.current.clear();
       return [];
     });
-    // Whatever was not seen before the chat was wiped stays on the server and comes back when the chat is opened again.
     unseenRef.current.clear();
     setUnseenCount(0);
   }, []);
@@ -298,8 +349,6 @@ export function usePermanentP2P() {
     unseenRef.current.clear();
     setUnseenCount(0);
     emitReliable('messages-seen', { ids });
-    // Call records are shown once: they disappear a few seconds after they have been seen.
-    ids.filter((id) => id.startsWith('call-') || id.startsWith('seen-')).forEach((id) => setTimeout(() => removeMsg(id), 10000));
     const conn = dataConnRef.current;
     if (conn && conn.open) {
       try {
@@ -308,7 +357,7 @@ export function usePermanentP2P() {
         /* server relay already told the sender */
       }
     }
-  }, [removeMsg]);
+  }, []);
 
   const noteUnseen = useCallback(
     (id: string) => {
@@ -384,15 +433,18 @@ export function usePermanentP2P() {
       }
     }
     let relayed = false;
+    const epoch = clearGenRef.current;
     const relay = () => {
       if (relayed) return;
       relayed = true;
       emitReliable('chat-message', { message });
     };
+    // A safety copy must never be sent after the chat was cleared (the message would come back to the partner).
+    const stillWanted = () => clearGenRef.current === epoch;
     if (!viaP2P) relay();
     else {
-      setTimeout(() => !gotIdsRef.current.has(message.id) && !seenIdsRef.current.has(message.id) && relay(), 1500);
-      setTimeout(() => !seenIdsRef.current.has(message.id) && relay(), 4000);
+      setTimeout(() => stillWanted() && !gotIdsRef.current.has(message.id) && !seenIdsRef.current.has(message.id) && relay(), 1500);
+      setTimeout(() => stillWanted() && !seenIdsRef.current.has(message.id) && relay(), 4000);
     }
   }, []);
 
@@ -699,6 +751,8 @@ export function usePermanentP2P() {
         if (!data) return;
         if (data.type === 'got') {
           if (typeof data.id === 'string') gotIdsRef.current.add(data.id);
+        } else if (data.type === 'clear-chat') {
+          remoteClearRef.current(typeof data.id === 'string' ? data.id : undefined);
         } else if (data.type === 'chat') {
           const id = data.id || String(Date.now());
           try {
@@ -1056,6 +1110,7 @@ export function usePermanentP2P() {
         prev.map((m) => (m.id === msgId ? { ...m, reactions: { ...m.reactions, peer: emoji || undefined } } : m))
       );
     const onMessageDeleted = ({ id }: any) => tombstone(id);
+    const onChatCleared = ({ id }: any = {}) => remoteClearRef.current(typeof id === 'string' ? id : undefined);
     const onMessagesSeen = ({ ids }: any) => {
       if (Array.isArray(ids)) markSeen(ids);
     };
@@ -1089,6 +1144,7 @@ export function usePermanentP2P() {
     socket.on('messages-seen', onMessagesSeen);
     socket.on('reaction', onReaction);
     socket.on('message-deleted', onMessageDeleted);
+    socket.on('chat-cleared', onChatCleared);
     socket.on('media-saved', onMediaSaved);
     socket.on('screenshot-attempt', onScreenshot);
     socket.on('media-toggle', onMediaToggle);
@@ -1164,6 +1220,7 @@ export function usePermanentP2P() {
       socket.off('messages-seen', onMessagesSeen);
       socket.off('reaction', onReaction);
       socket.off('message-deleted', onMessageDeleted);
+      socket.off('chat-cleared', onChatCleared);
       socket.off('media-saved', onMediaSaved);
       socket.off('screenshot-attempt', onScreenshot);
       socket.off('media-toggle', onMediaToggle);
@@ -1197,22 +1254,91 @@ export function usePermanentP2P() {
     clearChat,
   ]);
 
-  // Each message disappears from the screen 24 h after it was sent, even if the app stays open.
+  // ---- on-device chat history ----
+  // Load what was saved for this pairing (once the pairing is known), then keep it saved as the chat changes.
   useEffect(() => {
-    const sweep = () =>
-      setMessages((prev) => {
-        const now = Date.now();
-        const expired = prev.filter((m) => now - Math.min(m.timestamp, now) > MESSAGE_TTL_MS);
-        if (!expired.length) return prev;
-        expired.forEach((m) => {
-          if (m.videoUrl && m.videoUrl.startsWith('blob:')) URL.revokeObjectURL(m.videoUrl);
-          if (m.imageUrl && m.imageUrl.startsWith('blob:')) URL.revokeObjectURL(m.imageUrl);
-          knownIdsRef.current.delete(m.id);
-        });
-        return prev.filter((m) => !expired.includes(m));
+    if (!isReady || !myId || !partnerId) {
+      storeOwnerRef.current = null;
+      storeLoadedRef.current = null;
+      return;
+    }
+    const owner = `${myId}|${partnerId}`;
+    storeOwnerRef.current = owner;
+    if (storeLoadedRef.current === owner) return;
+    let cancelled = false;
+    const gen = clearGenRef.current;
+    chatStore.load(owner).then((rows) => {
+      const dropRows = () => rows.forEach((m) => {
+        if (m.videoUrl?.startsWith('blob:')) URL.revokeObjectURL(m.videoUrl);
+        if (m.imageUrl?.startsWith('blob:')) URL.revokeObjectURL(m.imageUrl);
       });
-    const t = setInterval(sweep, 60 * 1000);
-    return () => clearInterval(t);
+      if (cancelled || storeOwnerRef.current !== owner) {
+        dropRows();
+        return;
+      }
+      if (clearGenRef.current !== gen) {
+        // The chat was cleared while the saved history was still loading: it must stay cleared.
+        dropRows();
+        storeLoadedRef.current = owner;
+        setStoreTick((t) => t + 1);
+        return;
+      }
+      rows.forEach((m) => {
+        knownIdsRef.current.add(m.id);
+        storedSigRef.current.set(m.id, messageSignature(m));
+      });
+      // Messages that arrived while this was loading stay; the saved ones come before them.
+      setMessages((prev) => {
+        const have = new Set(prev.map((m) => m.id));
+        return [...rows.filter((m) => !have.has(m.id)), ...prev];
+      });
+      storeLoadedRef.current = owner;
+      setStoreTick((t) => t + 1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isReady, myId, partnerId]);
+
+  const flushStore = useCallback(() => {
+    const owner = storeOwnerRef.current;
+    if (!owner || storeLoadedRef.current !== owner) return;
+    const cur = messagesRef.current;
+    const sigs = storedSigRef.current;
+    const present = new Set<string>();
+    const changed: ChatMessage[] = [];
+    for (const m of cur) {
+      present.add(m.id);
+      if (m.transfer) continue;
+      if (sigs.get(m.id) !== messageSignature(m)) changed.push(m);
+    }
+    const removed = Array.from(sigs.keys()).filter((id) => !present.has(id));
+    const order = cur.filter((m) => !m.transfer).map((m) => m.id);
+    const orderSig = order.join(',');
+    if (!changed.length && !removed.length && orderSig === lastOrderRef.current) return;
+    changed.forEach((m) => sigs.set(m.id, messageSignature(m)));
+    removed.forEach((id) => sigs.delete(id));
+    lastOrderRef.current = orderSig;
+    chatStore.sync(owner, changed, removed, order);
+  }, []);
+  flushStoreRef.current = flushStore;
+
+  // Almost immediately: a message that was seen is deleted from the server, so the saved copy must exist before the app can close.
+  useEffect(() => {
+    const t = setTimeout(flushStore, 30);
+    return () => clearTimeout(t);
+  }, [messages, storeTick, flushStore]);
+
+  // The app can be closed right after a message: save at once whenever it goes to the background.
+  useEffect(() => {
+    const save = () => flushStoreRef.current();
+    const onHide = () => document.visibilityState === 'hidden' && save();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', save);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', save);
+    };
   }, []);
 
   // Call duration counter
@@ -1252,6 +1378,38 @@ export function usePermanentP2P() {
     },
     [myId]
   );
+
+  // The partner pressed "Clear chat" (or this phone got the news late, through the server).
+  const onRemoteClear = useCallback(
+    (id?: string) => {
+      if (id) {
+        if (handledClearsRef.current.has(id) || clearWasHandled(id)) return;
+        handledClearsRef.current.add(id);
+        rememberClear(id);
+      }
+      clearChat();
+      setNotice('Your partner cleared the chat.');
+    },
+    [clearChat]
+  );
+  remoteClearRef.current = onRemoteClear;
+
+  // "Clear chat" removes the messages from BOTH phones. If the partner is offline they are cleared when it comes back.
+  const clearChatForBoth = useCallback(() => {
+    const id = 'clr-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    handledClearsRef.current.add(id);
+    rememberClear(id);
+    clearChat();
+    emitReliable('clear-chat', { id });
+    const conn = dataConnRef.current;
+    if (conn && conn.open) {
+      try {
+        conn.send({ type: 'clear-chat', id });
+      } catch {
+        /* the server copy still reaches the partner */
+      }
+    }
+  }, [clearChat, emitReliable]);
 
   const unpair = useCallback(() => {
     getSocket().emit('unpair');
@@ -1469,8 +1627,9 @@ export function usePermanentP2P() {
         try {
           conn.send({ type: 'chat', id: msg.id, imageUrl: msg.imageUrl, replyTo: msg.replyTo, timestamp: msg.timestamp });
           // If it is not SEEN within 4 s (partner's app in background, etc.) also leave a copy in cloud storage.
+          const epoch = clearGenRef.current;
           setTimeout(() => {
-            if (!seenIdsRef.current.has(msg.id)) uploadPhotoToCloud(msg);
+            if (clearGenRef.current === epoch && !seenIdsRef.current.has(msg.id)) uploadPhotoToCloud(msg);
           }, 4000);
           return;
         } catch (e) {
@@ -1686,6 +1845,7 @@ export function usePermanentP2P() {
     saveMedia,
     reportScreenshot,
     clearChat,
+    clearChatForBoth,
     primeMediaPermissions,
     setChatActive,
     unseenCount,

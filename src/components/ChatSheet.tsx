@@ -166,12 +166,11 @@ export const ChatSheet: React.FC<ChatSheetProps> = ({
 
   if (!isOpen && !inline) return null;
 
-  // Closing the chat removes every message, photo and video. The pairing itself is never touched.
+  // Closing the chat only hides it: messages, photos and videos stay until "Clear chat" is pressed.
   const handleClose = () => {
     setViewer(null);
     setMenu(null);
     setDeleteAsk(null);
-    if (!keepOnClose) onClearChat?.();
     onClose();
   };
 
@@ -461,7 +460,7 @@ export const ChatSheet: React.FC<ChatSheetProps> = ({
               </div>
               <div className="min-w-0">
                 <h3 className="font-semibold text-slate-100 text-sm truncate">{partnerName}</h3>
-                <p className="text-[10px] text-slate-400">Messages disappear when you close this chat</p>
+                <p className="text-[10px] text-slate-400">Messages stay until you clear the chat</p>
               </div>
             </div>
             <div className="flex items-center gap-1">
@@ -487,7 +486,7 @@ export const ChatSheet: React.FC<ChatSheetProps> = ({
             </div>
             <p className="text-sm font-medium text-slate-300">No messages yet</p>
             <p className="text-xs text-slate-500 mt-1 max-w-[16rem] leading-relaxed">
-              Photos and videos can be replayed while the chat is open. Press and hold a message to reply, react or delete it.
+              Photos and videos stay in the chat until it is cleared. Press and hold a message to reply, react or delete it.
             </p>
           </div>
         ) : (

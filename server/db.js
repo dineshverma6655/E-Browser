@@ -282,6 +282,13 @@ function createDb(pool = createPool()) {
       return r.rows.map((x) => x.payload);
     },
 
+    // "Clear chat": drop everything still queued between the two (both directions). Returns the payloads (to delete cloud files).
+    // Queued small events ("ev-" rows, e.g. an older "seen") go too, except the "chat-cleared" notice the caller adds right after.
+    async clearPendingBetween(a, b) {
+      const r = await q('DELETE FROM pending_messages WHERE (to_id = $1 AND from_id = $2) OR (to_id = $2 AND from_id = $1) RETURNING payload', [a, b]);
+      return r.rows.map((x) => x.payload);
+    },
+
     async deleteMessages(toId, ids) {
       const list = (ids || []).filter((x) => typeof x === 'string').slice(0, 200);
       if (!list.length) return 0;

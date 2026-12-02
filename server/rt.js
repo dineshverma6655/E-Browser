@@ -15,8 +15,8 @@ const IMAGE_MAX = 500 * 1024 * 1024; // 500 MB
 const MAX_UNSEEN_VIDEOS = 6; // a sender may have at most 6 videos the partner has not seen yet
 const IMAGE_MIME = /^image\/(jpeg|png|webp|gif|heic|heif)$/i;
 const VIDEO_MIME = /^video\/[a-z0-9.+-]+$/i;
-// Every message has its OWN timer, counted from the moment it was sent (default 24 h).
-const MSG_TTL_MS = (Number(process.env.MESSAGE_TTL_HOURS) || 24) * 60 * 60 * 1000;
+// Every undelivered message has its OWN timer, counted from the moment it was sent (default 7 days).
+const MSG_TTL_MS = (Number(process.env.MESSAGE_TTL_HOURS) || 168) * 60 * 60 * 1000;
 const MAX_MSG_CHARS = 4 * 1024 * 1024; // base64 photo upper bound
 const ID_RE = /^P2P-[A-Z0-9]{6,12}$/;
 // Vercel limits a response to 4.5 MB: redelivery is split into batches below this size.
@@ -53,7 +53,7 @@ function createRt({ db, media = { enabled: false }, publisher }) {
   // Without Pusher there is no channel, so the small events a partner must not miss ("seen", reactions, deletes, ...) are
   // stored in the same queue as messages ("ev-" rows). The partner's long poll sees the new row at once and receives it;
   // the client confirms with 'ack-events', which removes it. Nothing is lost if the partner is offline: it waits there.
-  const QUEUED_EVENTS = new Set(['messages-seen', 'reaction', 'message-deleted', 'media-saved', 'screenshot-attempt', 'photo-opened', 'media-toggle']);
+  const QUEUED_EVENTS = new Set(['messages-seen', 'reaction', 'message-deleted', 'media-saved', 'screenshot-attempt', 'photo-opened', 'media-toggle', 'chat-cleared']);
   const send = (ctx, userId, event, data) => {
     if (userId === ctx.me) ctx.out.push([event, data]);
     else if (!publisher.enabled && QUEUED_EVENTS.has(event)) {
@@ -367,7 +367,16 @@ function createRt({ db, media = { enabled: false }, publisher }) {
       send(ctx, partnerId, 'message-deleted', { id: clean });
     },
 
-    // The chat was opened again (it is wiped from memory whenever it is closed): send everything still unseen.
+    // "Clear chat": the chat is removed from BOTH phones. Messages still waiting on the server (in either direction) go too, and
+    // the partner is told - if it is offline it receives the news as soon as it comes back.
+    async 'clear-chat'(ctx, me, { id } = {}) {
+      const partnerId = await db.getPartner(me);
+      if (!partnerId) return;
+      cleanupMedia(await db.clearPendingBetween(me, partnerId));
+      send(ctx, partnerId, 'chat-cleared', { id: typeof id === 'string' ? id.slice(0, 80) : undefined });
+    },
+
+    // The chat was opened again: send everything still unseen.
     async 'sync-pending'(ctx, me, p = {}) {
       await redeliver(ctx, me, Array.isArray(p.skip) ? p.skip.filter((x) => typeof x === 'string').slice(0, 500) : []);
     },

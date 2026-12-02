@@ -18,9 +18,9 @@ const CALL_HEARTBEAT_MS = 4_000; // ringing / in a call: notice a missed or ende
 const NO_RETRY = new Set(['start-call', 'pair-with-partner', 'heartbeat']); // not safe to repeat blindly
 // Actions that must never be lost: if the request fails (network gone for a moment) they wait and are sent again as soon as the
 // server answers. The server treats every one of them as repeatable (same message id = stored once).
-const RETRY_EVENTS = new Set(['chat-message', 'messages-seen', 'delete-message', 'reaction', 'media-toggle', 'media-saved', 'screenshot-attempt', 'photo-opened', 'ack-events']);
+const RETRY_EVENTS = new Set(['chat-message', 'messages-seen', 'delete-message', 'reaction', 'media-toggle', 'media-saved', 'screenshot-attempt', 'photo-opened', 'ack-events', 'clear-chat']);
 // These keep the order the person did them in (one after the other), so message 2 can never overtake message 1.
-const ORDERED_EVENTS = new Set(['chat-message', 'delete-message', 'reaction']);
+const ORDERED_EVENTS = new Set(['chat-message', 'delete-message', 'reaction', 'clear-chat']);
 const CALL_START = ['incoming-call', 'call-accepted'];
 const CALL_END = ['call-ended', 'call-missed', 'call-declined'];
 

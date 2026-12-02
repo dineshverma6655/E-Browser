@@ -96,7 +96,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     sendVideo,
     saveMedia,
     reportScreenshot,
-    clearChat,
+    clearChatForBoth,
   } = usePermanentP2P();
 
   const [inputCode, setInputCode] = useState('');
@@ -161,8 +161,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
       if (document.visibilityState === 'hidden') {
         timer = setTimeout(() => {
           if (callStateForLock.current === 'idle') {
-            clearChat();
-            onLock();
+            onLock(); // the chat is hidden behind the code again, but nothing is deleted
           }
         }, 8000);
       }
@@ -172,7 +171,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
       if (timer) clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [active, clearChat, onLock]);
+  }, [active, onLock]);
 
   // Keep the app exactly as tall as the visible area, so the message box rides above the keyboard
   useEffect(() => {
@@ -246,6 +245,32 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     }
   };
 
+  // Clear-chat confirmation: the same dialog for every "clear" button (also while a call is on).
+  const clearDialog = confirmClear ? (
+    <div className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-6" onClick={() => setConfirmClear(false)}>
+      <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700 p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <h3 className="text-base font-semibold text-white">Clear chat?</h3>
+        <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
+          This removes all messages, photos and videos from both phones. You stay connected.
+        </p>
+        <div className="mt-5 grid grid-cols-2 gap-3">
+          <button onClick={() => setConfirmClear(false)} className="py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-slate-200">
+            Cancel
+          </button>
+          <button
+            onClick={() => {
+              clearChatForBoth();
+              setConfirmClear(false);
+            }}
+            className="py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white"
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   const toast = notice ? (
     <div
       onClick={dismissNotice}
@@ -268,6 +293,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     return (
       <div data-chat-theme="dark" className="relative flex-1 flex flex-col h-[var(--app-h,100dvh)] min-h-0 bg-slate-950 overflow-hidden select-none">
         {toast}
+        {clearDialog}
         {/* Top Status Header */}
         <div className="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-4 py-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent safe-top">
           <div className="flex items-center gap-2">
@@ -419,7 +445,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
         onReact={reactToMessage}
         onDeleteForMe={deleteForMe}
         onDeleteForEveryone={deleteForEveryone}
-          onClearChat={clearChat}
+          onClearChat={() => setConfirmClear(true)}
           partnerName={partnerId || 'Partner'}
         />
       </div>
@@ -562,7 +588,7 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
 
         <p className="mt-6 flex items-start gap-2 text-xs text-slate-500 leading-relaxed">
           <ShieldCheck className="w-4 h-4 text-emerald-500/70 flex-shrink-0 mt-0.5" />
-          Pair once and stay connected. Messages, photos and videos disappear when the chat is closed.
+          Pair once and stay connected. Messages, photos and videos stay until you clear the chat.
         </p>
       </div>
     );
@@ -658,35 +684,11 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
         onReact={reactToMessage}
         onDeleteForMe={deleteForMe}
         onDeleteForEveryone={deleteForEveryone}
-        onClearChat={clearChat}
+        onClearChat={() => setConfirmClear(true)}
         partnerName={partnerId || 'Partner'}
       />
 
-      {/* Clear-chat confirmation */}
-      {confirmClear && (
-        <div className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-6" onClick={() => setConfirmClear(false)}>
-          <div className="w-full max-w-sm rounded-3xl bg-slate-900 border border-slate-700 p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <h3 className="text-base font-semibold text-white">Clear chat?</h3>
-            <p className="mt-1.5 text-sm text-slate-400 leading-relaxed">
-              This removes all messages, photos and videos from this device. Your partner&apos;s chat is not affected, and you stay connected.
-            </p>
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              <button onClick={() => setConfirmClear(false)} className="py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-sm font-medium text-slate-200">
-                Cancel
-              </button>
-              <button
-                onClick={() => {
-                  clearChat();
-                  setConfirmClear(false);
-                }}
-                className="py-3 rounded-2xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white"
-              >
-                Clear
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {clearDialog}
 
       {/* Settings drop-down (covers the chat area only) */}
       {showSettings && (
@@ -739,8 +741,8 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
 
           <button
             onClick={() => {
-              clearChat();
               setShowSettings(false);
+              setConfirmClear(true);
             }}
             className="w-full py-3 rounded-2xl bg-slate-900/80 border border-slate-800 text-slate-200 text-xs font-medium flex items-center justify-center gap-2"
           >
