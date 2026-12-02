@@ -262,9 +262,11 @@ class RtSocket {
 
   // Send one action, hand back the events the server answered with, and keep going while it has more to deliver.
   private async run(event: string, payload: any): Promise<Reply> {
-    // Pairing needs this device to exist on the server. Right after opening the app the sign-in may still be running.
-    if (event === 'pair-with-partner' && !this.registered && !(await this.untilRegistered(10_000))) {
-      this.dispatch('pair-error', { message: 'Still connecting to the server. Please try again in a moment.' });
+    // Nothing but the sign-in itself may reach the server before the sign-in has finished: a brand-new device does not exist
+    // there yet, and the server would answer "unknown ID". Right after opening the app that race is real.
+    if (event !== 'register-user' && event !== 'bye' && !this.registered && !(await this.untilRegistered(10_000))) {
+      if (event === 'pair-with-partner') this.dispatch('pair-error', { message: 'Still connecting to the server. Please try again in a moment.' });
+      else if (RETRY_EVENTS.has(event)) this.failed.push([event, payload]);
       return null;
     }
     const res = await this.request(event, payload);
@@ -275,6 +277,14 @@ class RtSocket {
         this.failed.push([event, payload]);
         if (this.failed.length > 300) this.failed.shift();
       }
+      return null;
+    }
+    if (event !== 'register-user' && (res.events || []).some(([n, d]) => n === 'register-error' && d && d.code === 'unknown')) {
+      // The server does not know this device (yet). Sign in again; the action is kept and goes out once that has worked.
+      this.registered = false;
+      if (RETRY_EVENTS.has(event)) this.failed.push([event, payload]);
+      else if (event === 'pair-with-partner') this.dispatch('pair-error', { message: 'Still connecting to the server. Please try again in a moment.' });
+      if (this.creds && this.wantOn) this.run('register-user', { userId: this.creds.userId, secret: this.creds.secret });
       return null;
     }
     const ids: string[] = [];

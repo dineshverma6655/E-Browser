@@ -218,7 +218,20 @@ export function usePermanentP2P() {
 
   const appendMessage = useCallback((msg: ChatMessage) => {
     knownIdsRef.current.add(msg.id);
-    setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    setMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      if (msg.sender !== 'peer') return [...prev, msg];
+      // Right after the direct channel opens, some of the partner's messages still arrive through the server while newer ones
+      // already arrive directly. Keep the partner's own messages in the order THEY sent them (their own clock, so phone clock
+      // differences do not matter). My own messages in between do not count: a late message goes before the newer ones.
+      let pos = -1;
+      for (let i = prev.length - 1; i >= 0; i--) {
+        if (prev[i].sender !== 'peer') continue;
+        if ((prev[i].timestamp || 0) > (msg.timestamp || 0)) pos = i;
+        else break;
+      }
+      return pos < 0 ? [...prev, msg] : [...prev.slice(0, pos), msg, ...prev.slice(pos)];
+    });
   }, []);
 
   // Closing the chat wipes every message/photo/video from memory. The pairing & connection stay untouched.

@@ -457,7 +457,12 @@ function createRt({ db, media = { enabled: false }, publisher }) {
         ctx.isNew = auth === 'created';
       } else {
         const who = await db.verify(userId, secret);
-        if (!who) return { events: [['register-error', { code: 'id-taken' }]], more: false };
+        if (!who) {
+          // "unknown" = this ID has no account YET (the request overtook the device's own sign-in): the device must sign in
+          // again, NOT invent a new identity. "id-taken" = the ID exists with a different secret (a genuine collision).
+          const exists = await db.userExists(userId);
+          return { events: [['register-error', { code: exists ? 'id-taken' : 'unknown' }]], more: false };
+        }
         // Another device took this account over: this one must stop.
         if (who.sessionId && sessionId && who.sessionId !== sessionId) return { events: [['replaced', { sessionId }]], more: false };
       }
