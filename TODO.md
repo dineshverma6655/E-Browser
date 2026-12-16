@@ -26,10 +26,11 @@ Last updated: 2026-12-16.
 
 ## PENDING: aapke haath se
 
-- [ ] Asli Vercel URL do, `mobile/.env` aur `mobile/eas.json` (`EXPO_PUBLIC_API_URL`) mein jayega. Abhi placeholder `https://your-app.vercel.app` hai
-- [ ] `eas login` aur `eas init` (interactive), phir build:
-  `cd mobile && npx eas-cli@latest build -p android --profile preview`
-- [ ] APK ban jaye to upload karo (`npm run apk:upload -- app.apk`, `R2_*` env chahiye) ya Vercel mein `APK_URL` set karo, tab web ka option asli download karega
+- [ ] **URGENT: Supabase database connection fail (live + local dono par chat down).** `POST /api/rt` 500 deta hai. Supabase pooler ka jawab: `ECIRCUITBREAKER: failed to retrieve database credentials after multiple attempts, new connections are temporarily blocked` (checked 2026-12-16). Project paused nahi hai (API gateway chal raha hai), `DATABASE_URL` ka format sahi hai. Sabse likely: DB password Supabase dashboard me reset hua / DB unhealthy. Karna: Supabase dashboard -> Project Settings -> Database: status dekho, password reset karke naya Session pooler URL lo, local `.env` aur Vercel `DATABASE_URL` dono me daalo (password URL-encode), Vercel redeploy, 5-10 min ruko (breaker khud khulta hai). Phir mujhe batao, main read-only check chalaunga (`scratchpad` me db-check script)
+
+- [x] Asli Vercel URL (`https://ebrowser.vercel.app`) `mobile/.env`, `mobile/.env.example` aur `mobile/eas.json` (`env.EXPO_PUBLIC_API_URL`) mein set ho gaya. `EXPO_PUBLIC_SECRET_CODE` eas.json mein nahi hai (commit nahi karna); default `28112005` hai, web ka code alag ho to `eas env:create` se set karo
+- [ ] **APK ab automatic banti hai:** GitHub Actions (`.github/workflows/build-apk.yml`) push ke baad APK banata hai aur Release `android-app` me `E-Browser.apk` rakhta hai; `/api/apk` wahi se deta hai (EAS / R2 / Vercel env ki zarurat nahi). Pehla build 20-30 min. Fail ho to Actions run page par laal error box me log ka hissa aata hai, wo mujhe bhejo
+- [ ] Web ka unlock code default `28112005` se alag ho to GitHub secret `EXPO_PUBLIC_SECRET_CODE` banao
 - [ ] Do asli phones par test: permission popups, asli camera/mic call, app background mein ho tab call, speaker/earpiece, photo/video, app kill karke chat bacha rehta hai, airplane mode
 - [ ] Push ke baad live site par "Android app" option khud check karo
 

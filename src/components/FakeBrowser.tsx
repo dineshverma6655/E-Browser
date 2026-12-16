@@ -297,6 +297,16 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
 
   const patchTab = useCallback((id: string, patch: Partial<Tab>) => setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t))), []);
 
+  // The greeting depends on the visitor's clock. It must not be computed while rendering: the server (UTC) and the
+  // browser (local time) would print different words and React's hydration fails (errors #425/#418/#423 on the live site).
+  const [greet, setGreet] = useState('');
+  useEffect(() => {
+    const tick = () => setGreet(greeting());
+    tick();
+    const id = setInterval(tick, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
   // system dark mode
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -556,7 +566,7 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
               >
                 {initial || <UserPlus className="w-5 h-5" />}
               </button>
-              <span className="text-[15px] font-medium drop-shadow truncate">{tab.priv ? 'Private tab' : greeting()}</span>
+              <span className="text-[15px] font-medium drop-shadow truncate">{tab.priv ? 'Private tab' : greet}</span>
             </div>
             <button onClick={() => openSheet('customise')} aria-label="Customise" className="w-10 h-10 rounded-full flex items-center justify-center bg-black/30 backdrop-blur text-white active:scale-95">
               <SlidersHorizontal className="w-5 h-5" />

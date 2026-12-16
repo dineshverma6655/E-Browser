@@ -68,9 +68,13 @@ Schema badalna ho to `prisma/schema.prisma` edit karke `npm run db:migrate` chal
 
 ## 📱 Android app (APK) — web se download
 
-Native Android app `mobile/` folder me hai (React Native / Expo). Web par (Android / desktop browser, iPhone aur installed PWA me nahi) Install card me **"Download app"** button aur browser menu me **"Android app"** option hamesha dikhta hai. APK server par rakhi ho to tap karne par download shuru hota hai, warna "The app is not available yet." likha aata hai. APK server par rakhne ke steps:
+Native Android app `mobile/` folder me hai (React Native / Expo). Web par (Android / desktop browser, iPhone aur installed PWA me nahi) Install card me **"Download app"** button aur browser menu me **"Android app"** option hamesha dikhta hai. APK server par rakhi ho to tap karne par download shuru hota hai, warna "The app is not available yet." likha aata hai.
 
-1. APK banao (dekhein `mobile/README.md`).
-2. APK ko R2 bucket me daalein: `npm run apk:upload -- path/to/app.apk` (R2_* `.env` me hone chahiye), **ya** `APK_URL=https://.../E-Browser.apk` env var Vercel me set karein.
-3. Web app deploy karein. `/api/apk?info=1` -> `{ "available": true }` aana chahiye; ab tap karne par download shuru ho jayega (pehle "not available yet" aata tha).
-4. Phone par download hone ke baad file kholein; Android "Install unknown apps" allow karne ko bole to allow karke Install dabayein.
+**Automatic (default):** GitHub Actions (`.github/workflows/build-apk.yml`) `mobile/` badalne par (main par push) khud APK banata hai aur GitHub Release **android-app** me `E-Browser.apk` naam se rakh deta hai. Website ka button wahi file deta hai, kuch set karna nahi padta.
+- Dekhne ke liye: GitHub repo -> **Actions** -> "Build Android APK" (pehla build 20-30 min). Hath se chalane ke liye usi page par **Run workflow**.
+- Web ka unlock code default (`28112005`) se alag ho to repo -> Settings -> Secrets and variables -> Actions -> `EXPO_PUBLIC_SECRET_CODE` bana do, phir workflow dobara chalao.
+- APK Expo ki debug key se sign hoti hai (link se install ke liye theek, Play Store ke liye nahi).
+
+**Alternatives** (agar GitHub Release na chahiye): APK ko R2 me daalo (`npm run apk:upload -- path/to/app.apk`, `R2_*` `.env` me chahiye), **ya** Vercel me `APK_URL=https://.../E-Browser.apk` set karo. Order: `APK_URL`, phir R2, phir GitHub Release. EAS se banane ke steps `mobile/README.md` me hain.
+
+`/api/apk?info=1` -> `{ "available": true }` aaye to button download karega. Phone par file kholo; Android "Install unknown apps" allow karne ko bole to allow karke Install dabao.

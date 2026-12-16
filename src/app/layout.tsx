@@ -18,6 +18,8 @@ export const metadata: Metadata = {
     statusBarStyle: 'default',
   },
   formatDetection: { telephone: false },
+  // Chrome deprecated apple-mobile-web-app-capable (added above by appleWebApp) in favour of this one.
+  other: { 'mobile-web-app-capable': 'yes' },
 };
 
 export const viewport: Viewport = {
@@ -32,8 +34,10 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className="dark">
-      <body className="bg-white text-slate-900 antialiased selection:bg-indigo-500 selection:text-white">
+    // suppressHydrationWarning: browser extensions (ColorZilla's cz-shortcut-listen, dark-mode and translate tools, ...)
+    // add attributes to <html>/<body> before React starts; that is not an app bug and only fills the console.
+    <html lang="en" className="dark" suppressHydrationWarning>
+      <body suppressHydrationWarning className="bg-white text-slate-900 antialiased selection:bg-indigo-500 selection:text-white">
         <RegisterSW />
         <main className="mobile-app-shell">{children}</main>
       </body>

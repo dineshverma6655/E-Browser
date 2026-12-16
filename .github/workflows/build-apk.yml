@@ -1,0 +1,114 @@
+# Builds the Android app (mobile/) into an APK on GitHub's servers and publishes it as the asset `E-Browser.apk` of the
+# GitHub Release "android-app". The website's "Download app" button (/api/apk) serves that file, so there is nothing else to do.
+#
+# Runs by itself after a push to main that changes mobile/, or by hand: GitHub -> Actions -> "Build Android APK" -> Run workflow.
+# The APK is signed with the standard Expo debug key (fine for installing from a link; it is not for the Play Store).
+#
+# Optional repository secret (Settings -> Secrets and variables -> Actions): EXPO_PUBLIC_SECRET_CODE, only if the web app's
+# unlock code is not the default one.
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**'
+      - '!mobile/tests/**'
+      - '!mobile/**/*.md'
+      - '.github/workflows/build-apk.yml'
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+permissions:
+  contents: write # needed to create/update the GitHub Release
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash # = bash -eo pipefail, so a failing command before `| tee` still fails the step
+        working-directory: mobile
+    env:
+      CI: 'true'
+      EXPO_NO_TELEMETRY: '1'
+      # Baked into the app at build time (public values: they end up inside the APK anyway).
+      EXPO_PUBLIC_API_URL: https://ebrowser.vercel.app
+      EXPO_PUBLIC_SECRET_CODE: ${{ secrets.EXPO_PUBLIC_SECRET_CODE }} # empty = the app's built-in default code
+      BUILD_LOG: ${{ github.workspace }}/build.log
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund 2>&1 | tee -a "$BUILD_LOG"
+
+      - name: Generate the native Android project (expo prebuild)
+        run: npx expo prebuild --platform android --no-install 2>&1 | tee -a "$BUILD_LOG"
+
+      - name: Tune Gradle and set the version number
+        run: |
+          {
+            echo ""
+            echo "org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+            echo "org.gradle.parallel=true"
+          } >> android/gradle.properties
+          # every build gets a higher versionCode, so a newer APK installs over an older one
+          sed -i -E "s/versionCode [0-9]+/versionCode ${GITHUB_RUN_NUMBER}/" android/app/build.gradle
+          grep -n "versionCode" android/app/build.gradle || true
+
+      - name: Accept Android SDK licenses
+        run: yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      - name: Build the APK (Gradle, takes a while)
+        working-directory: mobile/android
+        run: ./gradlew assembleRelease --no-daemon --stacktrace -PreactNativeArchitectures=arm64-v8a,armeabi-v7a 2>&1 | tee -a "$BUILD_LOG"
+
+      - name: Collect the APK
+        run: |
+          apk=$(ls android/app/build/outputs/apk/release/*.apk | head -n 1)
+          cp "$apk" "$GITHUB_WORKSPACE/E-Browser.apk"
+          ls -l "$GITHUB_WORKSPACE/E-Browser.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: E-Browser-apk
+          path: E-Browser.apk
+          retention-days: 14
+
+      - name: Publish to the GitHub Release (what the website serves)
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="Android app (APK), built from commit ${GITHUB_SHA::7} on $(date -u +'%Y-%m-%d %H:%M UTC'). Install: open the file on an Android phone and allow \"Install unknown apps\" if asked."
+          if gh release view android-app > /dev/null 2>&1; then
+            gh release edit android-app --notes "$notes" --latest
+          else
+            gh release create android-app --title "E-Browser Android app" --notes "$notes" --latest --target "$GITHUB_SHA"
+          fi
+          gh release upload android-app E-Browser.apk --clobber
+
+      # If anything above failed, show the useful part of the log right on the run page (and as a check annotation).
+      - name: Show why the build failed
+        if: failure()
+        working-directory: ${{ github.workspace }}
+        run: |
+          [ -f build.log ] || { echo "::error title=APK build failed::No build log was written (the failure happened before the first logged step)."; exit 0; }
+          body=$({ grep -a -E -B1 -A6 "^e: |What went wrong|Execution failed|error: |ERR!|Error:" build.log | head -n 70; echo "----- end of log -----"; tail -n 25 build.log; } | sed -e 's/%/%25/g' -e 's/\r//g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=APK build failed::${body}"

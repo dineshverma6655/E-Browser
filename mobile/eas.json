@@ -8,16 +8,19 @@
       "developmentClient": true,
       "distribution": "internal",
       "environment": "development",
+      "env": { "EXPO_PUBLIC_API_URL": "https://ebrowser.vercel.app" },
       "android": { "buildType": "apk" }
     },
     "preview": {
       "distribution": "internal",
       "environment": "preview",
+      "env": { "EXPO_PUBLIC_API_URL": "https://ebrowser.vercel.app" },
       "android": { "buildType": "apk" }
     },
     "production": {
       "distribution": "internal",
       "environment": "production",
+      "env": { "EXPO_PUBLIC_API_URL": "https://ebrowser.vercel.app" },
       "android": { "buildType": "apk" }
     }
   }
