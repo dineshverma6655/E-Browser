@@ -381,6 +381,16 @@ const ops = {
     NetInfo.__emit(state);
     return state;
   },
+  /** Fake Firebase: `fail` = no Play services; `token` = Firebase rotated this phone's token (the app's token listener fires). */
+  async push({ fail, token }) {
+    const P = E.push;
+    if (fail !== undefined) P.fail = Boolean(fail);
+    if (token) {
+      P.token = token;
+      for (const fn of Array.from(P.listeners)) fn({ type: 'android', data: token });
+    }
+    return { token: P.token, fail: P.fail };
+  },
   async gum({ patch }) {
     Object.assign(E.gum, patch);
     return E.gum;

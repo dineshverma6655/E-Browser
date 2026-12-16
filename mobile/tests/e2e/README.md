@@ -21,7 +21,7 @@ the harness checks `/api/status` before it starts).
 `next dev` rewrites the root `tsconfig.json`; `lib/env.js` snapshots it first and restores it byte-exact at the end.
 Results (per scenario: checks, latency metrics, notes) are written to `results/run-*.json`; phone consoles to `logs/phones/`.
 
-## Scenarios (42)
+## Scenarios (47)
 
 | group | what is covered |
 |---|---|
@@ -31,6 +31,7 @@ Results (per scenario: checks, latency metrics, notes) are written to `results/r
 | media | photo direct / via server (300 KB, 1.2 MB) / offline partner, video 3 MB bit-exact with progress, 500 MB + 6 unseen limits, no cloud, channel breaks mid-video, disk full, save to gallery |
 | calls | video call with real frames (who is who: luma + frequency), voice call + camera on mid-call, mute / camera / speaker / flip, decline / cancel, callee hang-up, refused permissions, offline partner, 40 s unanswered, background + 8 s outage, other phone killed |
 | network | 8 s server outage (direct + relay), lossy link (20 % requests lost, 20 % answers lost), wifi vs 4G burst order, late retry vs "Clear chat", network-back / app-foreground catch-up |
+| alerts | phone alerts (Firebase): both channels exist before the token is requested, token registered as `fcm:<token>`, a restart or a rotated token replaces it (one device per account), app to the background / back is reported to the server (`push-away`), the notification shade is cleared on open, no Firebase on the phone = no crash and the chat works |
 
 ## Gotchas learned while building this (all were harness bugs, not app bugs)
 
@@ -41,3 +42,10 @@ Results (per scenario: checks, latency metrics, notes) are written to `results/r
   has a re-entrancy guard (without it: infinite recursion = frozen phone).
 - `latest` (the hook result) is set while rendering, observation runs in an effect: message timestamps are stamped at render time.
 - `run.js` exits explicitly after the report; a leftover handle must not look like a hang.
+
+## Server side of the phone alerts (no phone needed)
+
+    node rt-push-check.js            # real server/db.js + rt.js + push.js on a throwaway Postgres, only Google is faked (40 checks)
+    npm run test:push                # (repo root) unit tests of server/push.js: JWT, payload, grace times, dead tokens
+
+The phone stubs for `expo-notifications` (`stubs/expo-notifications.js`) record every call (`push.*`) and `E2E_PUSH_FAIL=1` makes the fake Firebase fail.

@@ -21,6 +21,7 @@ import { callAudio } from '../lib/audio';
 import { callService } from '../lib/callService';
 import { withSystemDialog } from '../lib/systemDialog';
 import { startupPermissionsAsked } from '../lib/permissions';
+import { clearAlerts, getAlertToken, onAlertTokenChange } from '../lib/push';
 import { ChunkWriter, dataUrlToFile, deleteMedia, downloadToMedia, importToMedia, isDataUrl, isFileUri, parseDataUrl, readChunks, uploadFile, fileSize, base64Size } from '../lib/files';
 import { Peer, DataConnection, MediaConnection, type IceServer } from '../rtc/peer';
 import type { ChatMessage, PeerMediaStatus, CallLogEntry, ReplyRef, CallState, LocalFile } from '../types';
@@ -187,6 +188,7 @@ export function usePermanentP2P() {
   // Messages typed while the connection is down (phone network switch, server restart, app waking up). They are kept here and
   // sent right after the server has accepted our registration.
   const registeredRef = useRef(false);
+  const alertTokenRef = useRef<string | null>(null); // Firebase token the server has acknowledged (phone alerts, see lib/push.ts)
   const outboxRef = useRef<[string, unknown][]>([]);
   const emitReliable = useCallback((event: string, payload: unknown) => {
     const socket = getSocket();
@@ -1002,11 +1004,30 @@ export function usePermanentP2P() {
       updatePartnerOnline(false);
     };
 
+    // Phone alerts: tell the server which Firebase token reaches this phone while the app is closed. Until the server acknowledges
+    // it we try again after every (re)registration; a failure here must never touch the chat.
+    const sendAlertToken = (token: string | null) => {
+      if (!token || token === alertTokenRef.current) return;
+      socket.emit('register-push', { token }, (res: any) => {
+        if (!res?.ok) return;
+        alertTokenRef.current = token;
+        sendAway(!isActive()); // a fresh token row does not know yet whether the app is in front
+      });
+    };
+    // An app that is out of sight can keep polling for minutes, so the server must be told: away = send a phone alert.
+    const sendAway = (away: boolean) => {
+      if (alertTokenRef.current) socket.emit('push-away', { away });
+    };
+
     const onRegistered = ({ partnerId: serverPartner, isPartnerOnline: online, partnerLastSeen: seenAt, inCall }: any) => {
       // Registered: now it is safe to send everything that was typed while we were offline.
       registeredRef.current = true;
       const pending = outboxRef.current.splice(0);
       pending.forEach(([event, payload]) => socket.emit(event, payload));
+      void getAlertToken().then((token) => {
+        if (!cancelled && registeredRef.current) sendAlertToken(token);
+      });
+      if (isActive()) clearAlerts(); // opened from a notification (or just opened): the ones in the shade are stale
       setPartnerLastSeen(typeof seenAt === 'number' ? seenAt : null);
       // The call may have ended while we were disconnected (we missed the 'call-ended' signal): drop the stale call screen.
       if (!inCall && callStateRef.current !== 'idle') resetCall();
@@ -1148,6 +1169,9 @@ export function usePermanentP2P() {
     socket.on('connect', onConnect);
     socket.on('disconnect', onDisconnect);
     socket.on('registered', onRegistered);
+    const offAlertToken = onAlertTokenChange((token) => {
+      if (registeredRef.current) sendAlertToken(token); // otherwise the next registration fetches the new one
+    });
     socket.on('register-error', onRegisterError);
     socket.on('partner-status', onPartnerStatus);
     socket.on('pair-success', onPairSuccess);
@@ -1214,10 +1238,13 @@ export function usePermanentP2P() {
     const sub = AppState.addEventListener('change', (s) => {
       if (s !== 'active') {
         if (!leftAt) leftAt = Date.now();
+        sendAway(true);
         return;
       }
       const away = leftAt ? Date.now() - leftAt : 0;
       leftAt = 0;
+      clearAlerts();
+      sendAway(false);
       if (!socket.connected) socket.connect();
       if (away > 3000) refreshPeerLink();
       else keepPeerAlive();
@@ -1256,6 +1283,7 @@ export function usePermanentP2P() {
       socket.off('connect', onConnect);
       socket.off('disconnect', onDisconnect);
       socket.off('registered', onRegistered);
+      offAlertToken();
       socket.off('register-error', onRegisterError);
       socket.off('partner-status', onPartnerStatus);
       socket.off('pair-success', onPairSuccess);

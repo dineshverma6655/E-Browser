@@ -3,7 +3,7 @@
 // src/components/FakeBrowser.tsx; the PWA "Install" card and menu item are gone because a native app is always installed.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, BackHandler, Keyboard, Linking, Platform, Pressable, Share, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
@@ -45,6 +45,8 @@ interface FakeBrowserProps {
 
 export function FakeBrowser({ secretCode, onSecret }: FakeBrowserProps) {
   const insets = useSafeAreaInsets();
+  // The keyboard's height already covers the navigation-bar area (edge-to-edge): no extra bottom safe-area padding while it is open.
+  const keyboardVisible = useKeyboardState((s) => s.isVisible);
   const scheme = useColorScheme();
 
   const [tabs, setTabs] = useState<Tab[]>(() => [mkTab()]);
@@ -493,7 +495,7 @@ export function FakeBrowser({ secretCode, onSecret }: FakeBrowserProps) {
         )}
 
         {/* toolbar */}
-        <View style={[styles.toolbar, { borderTopColor: T.line, backgroundColor: T.toolbar, paddingBottom: Math.max(8, insets.bottom) }]}>
+        <View style={[styles.toolbar, { borderTopColor: T.line, backgroundColor: T.toolbar, paddingBottom: keyboardVisible ? 8 : Math.max(8, insets.bottom) }]}>
           <Press scale={0.9} onPress={() => go(-1)} disabled={tab.idx === 0} accessibilityLabel="Back" style={styles.toolBtn}>
             <ChevronLeft size={24} color={tab.idx === 0 ? T.disabled : T.icon} />
           </Press>

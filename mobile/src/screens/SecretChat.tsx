@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
+import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { StatusBar } from 'expo-status-bar';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Clipboard from 'expo-clipboard';
@@ -660,9 +660,13 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
     // ==========================================
     const canPair = Boolean(inputCode.trim()) && socketConnected;
     content = (
-      <KeyboardAvoidingView behavior="padding" style={[styles.flex, { backgroundColor: c.page }]}>
-        <ScrollView
+      <View style={[styles.flex, { backgroundColor: c.page }]}>
+        {/* Android is edge-to-edge: the window no longer shrinks for the keyboard and a plain ScrollView does not scroll to the
+            focused input, so "Partner's code" and the Pair button stayed under the keyboard. KeyboardAwareScrollView adds the
+            keyboard's height as space at the end and scrolls the focused input into view (bottomOffset = gap above the keyboard). */}
+        <KeyboardAwareScrollView
           style={styles.flex}
+          bottomOffset={96}
           contentContainerStyle={[
             styles.pairingContent,
             { paddingTop: Math.max(12, insets.top), paddingBottom: Math.max(16, insets.bottom) },
@@ -775,9 +779,9 @@ export function SecretChat({ active, onLock }: { active: boolean; onLock: () => 
               Pair once and stay connected. Messages, photos and videos stay until you clear the chat.
             </Text>
           </View>
-        </ScrollView>
+        </KeyboardAwareScrollView>
         {toast}
-      </KeyboardAvoidingView>
+      </View>
     );
   } else {
     // ==========================================

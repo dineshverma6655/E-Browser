@@ -10,6 +10,7 @@
     "backgroundColor": "#ffffff",
     "android": {
       "package": "com.ebrowser.app",
+      "googleServicesFile": "./google-services.json",
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-fg.png",
@@ -67,6 +68,14 @@
           "photosPermission": "Allow E-Browser to access your photos",
           "savePhotosPermission": "Allow E-Browser to save photos",
           "granularPermissions": ["photo", "video"]
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#2A6FE0",
+          "defaultChannel": "updates"
         }
       ],
       "expo-video",

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "846101026915",
+    "project_id": "e-browser-f8c1e",
+    "storage_bucket": "e-browser-f8c1e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:846101026915:android:57b3f4d8b4c670bd818056",
+        "android_client_info": {
+          "package_name": "com.ebrowser.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCGhaKGMPlL03bn70-9z0fVhro5MuVbYO0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

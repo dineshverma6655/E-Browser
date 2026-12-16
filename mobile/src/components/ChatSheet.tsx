@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GestureDetector, useNativeGesture } from 'react-native-gesture-handler';
-import { KeyboardAvoidingView, KeyboardEvents } from 'react-native-keyboard-controller';
+import { KeyboardAvoidingView, KeyboardEvents, useKeyboardState } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
@@ -69,6 +69,9 @@ export function ChatSheet(props: ChatSheetProps) {
   const inline = variant === 'inline';
   const c = useChatColors(variant === 'sheet' ? 'dark' : undefined);
   const insets = useSafeAreaInsets();
+  // Edge-to-edge: the keyboard's height already covers the navigation-bar area, so the bottom safe-area padding is only
+  // wanted while the keyboard is closed (otherwise the message box floats a navigation bar's height above the keyboard).
+  const keyboardVisible = useKeyboardState((s) => s.isVisible);
   const { width: winW } = useWindowDimensions();
 
   const [inputText, setInputText] = useState('');
@@ -397,7 +400,7 @@ export function ChatSheet(props: ChatSheetProps) {
         {/* Composer */}
         <View
           onLayout={(e) => setComposerH(e.nativeEvent.layout.height)}
-          style={[styles.composer, { paddingBottom: 12 + insets.bottom, borderTopColor: border800_80, backgroundColor: inline ? alpha(c.bg950, 0.9) : c.bg950 }]}
+          style={[styles.composer, { paddingBottom: 12 + (keyboardVisible ? 0 : insets.bottom), borderTopColor: border800_80, backgroundColor: inline ? alpha(c.bg950, 0.9) : c.bg950 }]}
         >
           <View style={styles.composerRow}>
             {(onSendPhoto || onSendVideo) && (

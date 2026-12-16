@@ -37,7 +37,8 @@ function cleanReply(r) {
   };
 }
 
-function createRt({ db, media = { enabled: false }, publisher }) {
+// `push` = phone alerts for a partner whose app is closed (server/push.js). Optional: without it nothing changes.
+function createRt({ db, media = { enabled: false }, publisher, push = { notify: async () => 'disabled' } }) {
   const pairAttempts = new Map(); // userId -> [timestamps] (best effort, per warm instance)
 
   const rateLimited = (userId) => {
@@ -275,7 +276,21 @@ function createRt({ db, media = { enabled: false }, publisher }) {
       const wantVideo = video !== false;
       const id = await db.createCall(me, partnerId, wantVideo);
       send(ctx, partnerId, 'incoming-call', { callerId: me, video: wantVideo, id });
+      background(ctx, push.notify(partnerId, 'call')); // wakes a closed app; does nothing if the partner is polling
       return { id };
+    },
+
+    // The app gives its phone-push (FCM) token once per start. One device per account: it replaces older tokens.
+    async 'register-push'(ctx, me, { token } = {}) {
+      if (typeof token !== 'string' || token.length < 20 || token.length > 4096 || !/^[\w:.\-]+$/.test(token)) return { ok: false };
+      await db.savePushToken(me, token);
+      return { ok: true };
+    },
+
+    // The app went out of sight / came back (see db.setPushAway): decides whether a phone alert is sent although the app still polls.
+    async 'push-away'(ctx, me, { away } = {}) {
+      await db.setPushAway(me, away === true);
+      return { ok: true };
     },
 
     // Quick check from a call screen: is the call still alive?
@@ -347,6 +362,7 @@ function createRt({ db, media = { enabled: false }, publisher }) {
       await db.queueMessage(clean.id, partnerId, me, clean);
       const out = await outbound(clean).catch(() => null);
       if (out) send(ctx, partnerId, 'chat-message', out);
+      background(ctx, push.notify(partnerId, 'message')); // wakes a closed app; does nothing if the partner is polling
     },
 
     // Emoji reaction on a message (null = removed). Pure relay: reactions are not stored.

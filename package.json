@@ -10,7 +10,8 @@
     "db:deploy": "prisma migrate deploy",
     "db:studio": "prisma studio",
     "r2:cors": "node scripts/r2-cors.js",
-    "apk:upload": "node scripts/upload-apk.js"
+    "apk:upload": "node scripts/upload-apk.js",
+    "test:push": "node --test server/push.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1176.0",

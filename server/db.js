@@ -179,6 +179,49 @@ function createDb(pool = createPool()) {
       return rows[0] ? Boolean(rows[0].stale) : true;
     },
 
+    // ---- phone push (FCM) ----
+    // The table is the old web-push one: `endpoint` = 'fcm:<token>', `keys` = {"type":"fcm"} (no schema change needed).
+    // An account lives on ONE device, so a newly registered token replaces the older ones of that user.
+    async savePushToken(userId, token) {
+      const endpoint = `fcm:${token}`;
+      await q(
+        `INSERT INTO push_subscriptions (endpoint, user_id, keys) VALUES ($1, $2, '{"type":"fcm"}'::jsonb)
+         ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id`,
+        [endpoint, userId]
+      );
+      await q(`DELETE FROM push_subscriptions WHERE user_id = $1 AND endpoint LIKE 'fcm:%' AND endpoint <> $2`, [userId, endpoint]);
+    },
+
+    async getPushTokens(userId) {
+      const { rows } = await q(`SELECT endpoint FROM push_subscriptions WHERE user_id = $1 AND endpoint LIKE 'fcm:%'`, [userId]);
+      return rows.map((r) => r.endpoint.slice(4));
+    },
+
+    async deletePushToken(token) {
+      await q('DELETE FROM push_subscriptions WHERE endpoint = $1', [`fcm:${token}`]);
+    },
+
+    // The phone says whether its app is out of sight (home button, another app, screen off). A backgrounded app can keep polling for
+    // minutes, so "polling" alone does not mean "looking": this flag lives in the token row (keys.away), no schema change.
+    async setPushAway(userId, away) {
+      await q(
+        `UPDATE push_subscriptions SET keys = jsonb_set(keys, '{away}', to_jsonb($2::boolean)) WHERE user_id = $1 AND endpoint LIKE 'fcm:%'`,
+        [userId, Boolean(away)]
+      );
+    },
+
+    // True when a phone alert is the only way to reach this user: the app said it is out of sight, or it has not polled for `graceS`
+    // seconds, or it said it went away.
+    async isAway(userId, graceS) {
+      const { rows } = await q(
+        `SELECT (u.online_at IS NULL OR u.offline OR u.online_at < now() - make_interval(secs => $2)
+                 OR EXISTS (SELECT 1 FROM push_subscriptions p WHERE p.user_id = u.id AND p.endpoint LIKE 'fcm:%' AND p.keys @> '{"away": true}'::jsonb)) AS away
+           FROM users u WHERE u.id = $1`,
+        [userId, graceS]
+      );
+      return rows[0] ? Boolean(rows[0].away) : false;
+    },
+
     // When this user was last connected (ms since epoch), or null.
     async getLastSeen(userId) {
       const { rows } = await q('SELECT last_seen FROM users WHERE id = $1', [userId]);

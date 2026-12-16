@@ -28,7 +28,7 @@ const PROFILES = {
   'mobile-4g': { delayMs: 120, jitterMs: 60 },
 };
 
-const MODULES = ['identity', 'messages', 'persistence', 'media', 'calls', 'network'];
+const MODULES = ['identity', 'messages', 'persistence', 'media', 'calls', 'network', 'alerts'];
 const specs = MODULES.flatMap((m) => require(`./scenarios/${m}`).scenarios.map((s) => ({ group: m, ...s })));
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);

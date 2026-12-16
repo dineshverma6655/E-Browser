@@ -14,6 +14,7 @@ const STUBS = {
   '@react-native-community/netinfo': STUB('netinfo.js'),
   'expo-crypto': STUB('expo-crypto.js'),
   'expo-keep-awake': STUB('expo-keep-awake.js'),
+  'expo-notifications': STUB('expo-notifications.js'),
   'expo-media-library/legacy': STUB('expo-media-library-legacy.js'),
   expo: STUB('expo.js'),
   'expo-sqlite': STUB('expo-sqlite.js'),

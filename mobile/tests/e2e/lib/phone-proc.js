@@ -185,6 +185,10 @@ class PhoneProc {
   gum(patch) {
     return this.send('gum', { patch });
   }
+  /** Fake Firebase on this phone: push({ fail }) / push({ token }) (see client.src.js). */
+  push(o) {
+    return this.send('push', o);
+  }
   perms(o) {
     return this.send('perms', o);
   }

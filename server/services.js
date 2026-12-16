@@ -3,6 +3,7 @@ const Pusher = require('pusher');
 const { createDb } = require('./db');
 const { createMedia } = require('./media');
 const { createRt } = require('./rt');
+const { createPush } = require('./push');
 
 // Pusher refuses events bigger than 10 KB. Anything larger (a photo sent as a data URL) is replaced by a tiny "poke":
 // the receiving device then fetches the message over HTTP instead.
@@ -46,7 +47,8 @@ function getServices() {
     const db = createDb();
     const media = createMedia();
     const publisher = createPublisher();
-    g.__eb_services = { db, media, publisher, rt: createRt({ db, media, publisher }) };
+    const push = createPush({ db });
+    g.__eb_services = { db, media, publisher, push, rt: createRt({ db, media, publisher, push }) };
   }
   return g.__eb_services;
 }

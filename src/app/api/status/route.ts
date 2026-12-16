@@ -7,11 +7,12 @@ export const maxDuration = 30;
 
 // Health of every moving part, shown in the app's settings panel.
 export async function GET() {
-  const { db, media, publisher } = getServices();
+  const { db, media, publisher, push } = getServices();
   const out = {
     database: false,
     cloud: { configured: media.enabled, ok: false, error: null as string | null },
     realtime: publisher.enabled,
+    phoneAlerts: push.enabled, // FIREBASE_SERVICE_ACCOUNT is set
   };
   try {
     await db.pool.query('SELECT 1');
