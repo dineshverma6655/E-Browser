@@ -1,0 +1,17 @@
+{
+  "name": "eb-transport-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Backend + transport tests for the mobile realtime client (RtSocket) against the real Next.js backend",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node run.js",
+    "test:apk": "node run.js --only apk",
+    "test:quick": "node run.js --skip-slow"
+  },
+  "devDependencies": {
+    "embedded-postgres": "17.12.0-beta.19",
+    "esbuild": "^0.25.0",
+    "pg": "^8.13.0"
+  }
+}

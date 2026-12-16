@@ -1,0 +1,16 @@
+{
+  "name": "mobile-rtc-tests",
+  "private": true,
+  "version": "1.0.0",
+  "type": "commonjs",
+  "scripts": {
+    "test": "node run.js",
+    "build": "node build.js"
+  },
+  "devDependencies": {
+    "@roamhq/wrtc": "^0.10.0",
+    "esbuild": "^0.28.2",
+    "express": "^4.22.3",
+    "peer": "^1.0.2"
+  }
+}
