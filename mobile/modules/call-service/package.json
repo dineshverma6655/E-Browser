@@ -1,0 +1,6 @@
+{
+  "name": "call-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Android foreground service (microphone/camera) that keeps a WebRTC call alive while E-Browser is in the background."
+}

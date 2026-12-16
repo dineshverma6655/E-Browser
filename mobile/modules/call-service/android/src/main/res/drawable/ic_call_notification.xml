@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- a plain globe: the notification only says that the browser is running in the background -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM4.07,11h3.01c0.1,-1.8 0.5,-3.5 1.14,-4.9A8.02,8.02 0,0 0,4.07 11zM12,4.04c0.83,1.2 1.5,2.9 1.74,6.96h-3.48C10.5,6.94 11.17,5.24 12,4.04zM8.08,13H4.07a8.02,8.02 0,0 0,4.15 4.9c-0.64,-1.4 -1.04,-3.1 -1.14,-4.9zM12,19.96c-0.83,-1.2 -1.5,-2.9 -1.74,-6.96h3.48C13.5,17.06 12.83,18.76 12,19.96zM15.78,17.9A8.02,8.02 0,0 0,19.93 13h-3.01c-0.1,1.8 -0.5,3.5 -1.14,4.9zM16.92,11h3.01a8.02,8.02 0,0 0,-4.15 -4.9c0.64,1.4 1.04,3.1 1.14,4.9z" />
+</vector>
