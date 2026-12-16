@@ -65,3 +65,12 @@ Tips:
 Mobile data / strict NAT par call ke liye TURN server (`TURN_URL`, `TURN_USERNAME`, `TURN_CREDENTIAL`) lagana padega. Mic/camera ke liye production me **HTTPS** zaroori hai.
 
 Schema badalna ho to `prisma/schema.prisma` edit karke `npm run db:migrate` chalayein.
+
+## 📱 Android app (APK) — web se download
+
+Native Android app `mobile/` folder me hai (React Native / Expo). Web par (Android / desktop browser, iPhone aur installed PWA me nahi) Install card me **"Download app"** button aur browser menu me **"Android app"** option hamesha dikhta hai. APK server par rakhi ho to tap karne par download shuru hota hai, warna "The app is not available yet." likha aata hai. APK server par rakhne ke steps:
+
+1. APK banao (dekhein `mobile/README.md`).
+2. APK ko R2 bucket me daalein: `npm run apk:upload -- path/to/app.apk` (R2_* `.env` me hone chahiye), **ya** `APK_URL=https://.../E-Browser.apk` env var Vercel me set karein.
+3. Web app deploy karein. `/api/apk?info=1` -> `{ "available": true }` aana chahiye; ab tap karne par download shuru ho jayega (pehle "not available yet" aata tha).
+4. Phone par download hone ke baad file kholein; Android "Install unknown apps" allow karne ko bole to allow karke Install dabayein.

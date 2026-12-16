@@ -27,7 +27,18 @@ function createMedia() {
 
     uploadUrl: (Key, ContentType) => getSignedUrl(s3, new PutObjectCommand({ Bucket, Key, ContentType }), { expiresIn: 15 * 60 }),
 
-    downloadUrl: (Key) => getSignedUrl(s3, new GetObjectCommand({ Bucket, Key }), { expiresIn: 10 * 60 }),
+    // `opts.filename` / `opts.contentType` make the browser SAVE the file under that name (used for the Android app download).
+    downloadUrl: (Key, opts = {}) =>
+      getSignedUrl(
+        s3,
+        new GetObjectCommand({
+          Bucket,
+          Key,
+          ...(opts.filename ? { ResponseContentDisposition: `attachment; filename="${String(opts.filename).replace(/[^\w.\-]/g, '_')}"` } : {}),
+          ...(opts.contentType ? { ResponseContentType: opts.contentType } : {}),
+        }),
+        { expiresIn: 10 * 60 }
+      ),
 
     // Can we reach the bucket with these credentials? -> { ok, error? }
     async ping() {

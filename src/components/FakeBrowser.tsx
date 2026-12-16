@@ -23,6 +23,7 @@ import {
   Puzzle,
   Share2,
   MonitorSmartphone,
+  Smartphone,
   UserPlus,
   SlidersHorizontal,
   Mic,
@@ -237,6 +238,9 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
   const [settings, setSettings] = usePersisted<Settings>('settings', DEFAULT_SETTINGS);
   const { canPrompt, standalone, ios, promptInstall } = useInstall();
   const [showInstallSteps, setShowInstallSteps] = useState(false);
+  // The Android app (APK) is offered here (not on iPhone, not inside the installed app). Whether the server already has the file
+  // is asked when the person taps (see /api/apk), so an APK uploaded later works without reloading the page.
+  const [showApkHelp, setShowApkHelp] = useState(false);
   const [favs, setFavs] = usePersisted<Fav[]>('favorites', []);
   const [hist, setHist] = usePersisted<Hist[]>('history', []);
   const [links, setLinks] = usePersisted<LinkItem[]>('links', []);
@@ -268,6 +272,28 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
       say(ios ? 'Tap Share, then "Add to Home Screen"' : 'Browser menu ⋮ → "Install app" / "Add to Home screen"');
     }
   }, [promptInstall, say, ios]);
+
+  // The browser downloads the file itself; Android then asks to allow installing it. If there is no APK on the server yet, say so.
+  const apkBusy = useRef(false);
+  const downloadApk = useCallback(async () => {
+    if (apkBusy.current) return;
+    apkBusy.current = true;
+    try {
+      const r = await fetch('/api/apk?info=1', { cache: 'no-store' });
+      const j = await r.json();
+      if (j && j.available) {
+        setShowApkHelp(true);
+        say('Downloading the app…');
+        window.location.href = '/api/apk';
+      } else {
+        say('The app is not available yet.');
+      }
+    } catch {
+      say('Could not check the app. Check your connection and try again.');
+    } finally {
+      apkBusy.current = false;
+    }
+  }, [say]);
 
   const patchTab = useCallback((id: string, patch: Partial<Tab>) => setTabs((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t))), []);
 
@@ -592,6 +618,20 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
                         ? 'In Safari tap the Share button, then "Add to Home Screen".'
                         : 'Open the browser menu (⋮) and choose "Install app" or "Add to Home screen".'}
                     </p>
+                  )}
+                  {!ios && (
+                    <div className="mt-4 pt-3 border-t border-white/15">
+                      <p className="text-[13px] text-white/75">Prefer the full app? Download E-Browser for Android.</p>
+                      <button onClick={downloadApk} className="mt-2 h-9 px-5 rounded-full bg-white/15 text-[14px] font-semibold active:scale-95 inline-flex items-center gap-2">
+                        <Download className="w-4 h-4" />
+                        Download app
+                      </button>
+                      {showApkHelp && (
+                        <p className="text-[13px] text-white/80 mt-3 leading-snug">
+                          When the download finishes, open the file. If Android asks, allow this browser to &quot;Install unknown apps&quot;, then tap Install.
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -935,6 +975,9 @@ export const FakeBrowser: React.FC<FakeBrowserProps> = ({ secretCode, onSecret }
               {!standalone && (
                 <div className="grid grid-cols-4">
                   <MenuItem icon={<Download className="w-6 h-6" />} label="Install app" onClick={() => { setSheet(null); doInstall(); }} />
+                  {!ios && (
+                    <MenuItem icon={<Smartphone className="w-6 h-6" />} label="Android app" onClick={() => { setSheet(null); downloadApk(); }} />
+                  )}
                 </div>
               )}
             </div>
