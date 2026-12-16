@@ -8,7 +8,6 @@ type InCall = {
   setForceSpeakerphoneOn: (flag: boolean | null) => void;
   setSpeakerphoneOn: (flag: boolean) => void;
   setKeepScreenOn: (flag: boolean) => void;
-  startRingtone: (ringtone?: string, vibrate?: number[], iosCategory?: string, seconds?: number) => void;
   stopRingtone: () => void;
 };
 
@@ -60,15 +59,7 @@ export const callAudio = {
   get speaker() {
     return wantSpeaker;
   },
-  startRingtone() {
-    if (!mod) return;
-    try {
-      // vibration is done by the call code (Vibration.vibrate pattern); only the ringtone plays here
-      mod.startRingtone('_DEFAULT_', undefined, 'default', 45);
-    } catch {
-      /* ignore */
-    }
-  },
+  // (There is deliberately no startRingtone: an incoming call only vibrates, so the phone never reveals that this is a call app.)
   stopRingtone() {
     if (!mod) return;
     try {

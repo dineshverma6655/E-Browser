@@ -9,6 +9,7 @@ const { startLocalPg, REPO } = require('./pg-local');
 const { startBackend, getJson } = require('./backend');
 const { FaultProxy } = require('./proxy');
 const { startPeerServer, startProxy } = require('./peer-server');
+const { startFakeR2 } = require('./fake-r2');
 const { pickPort, killTree, sleep } = require('./util');
 const pids = require('./pids');
 
@@ -53,10 +54,16 @@ function hookExit() {
 }
 
 /** Verify that this backend can only be talking to our throwaway services. Throws (-> STOP) otherwise. */
-async function assertSandboxed(pg, backend) {
+async function assertSandboxed(pg, backend, { fakeR2 = null } = {}) {
   const st = (await getJson(`${backend.base}/api/status`)).json;
   const problems = [];
-  if (!st || st.cloud.configured !== false) problems.push(`cloud.configured=${st && st.cloud.configured} (must be false: R2 would be live)`);
+  if (!fakeR2) {
+    if (!st || st.cloud.configured !== false) problems.push(`cloud.configured=${st && st.cloud.configured} (must be false: R2 would be live)`);
+  } else {
+    // --cloud mode: cloud storage is allowed ONLY if it is our local fake (it must have answered the backend's own ping)
+    if (!st || st.cloud.configured !== true || st.cloud.ok !== true) problems.push(`cloud=${JSON.stringify(st && st.cloud)} (the local fake R2 must answer the ping)`);
+    if (!fakeR2.count((l) => l.method === 'LIST' && l.via === 'auth')) problems.push('the local fake R2 never saw the backend ping: the backend talks to some other storage!');
+  }
   if (!st || st.realtime !== false) problems.push(`realtime=${st && st.realtime} (must be false: Pusher would be live)`);
   if (!st || st.database !== true) problems.push(`database=${st && st.database} (must be true)`);
   const { rows } = await pg.query(
@@ -77,7 +84,7 @@ const CORE_FILE = path.join(STATE, 'core.json');
  *         fault proxy, PeerServer and TCP proxy (cheap, and controlled by the test run) are started here.
  * coreOnly true: only Postgres + Next (used by dev-env.js)
  */
-async function startEnv({ log = console.log, attach = false, coreOnly = false } = {}) {
+async function startEnv({ log = console.log, attach = false, coreOnly = false, cloud = false } = {}) {
   hookExit();
   const parts = [];
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'eb-e2e-phones-'));
@@ -139,13 +146,20 @@ async function startEnv({ log = console.log, attach = false, coreOnly = false } 
       log(`  Postgres up on 127.0.0.1:${pg.port}, tables: ${pg.tables.join(', ')}`);
       env.pg = env.db = pg;
 
+      let r2Env = {};
+      if (cloud) {
+        env.r2 = await startFakeR2({ port: await pickPort(9400), bucket: 'e2e-bucket' });
+        parts.push(() => env.r2.close());
+        r2Env = { R2_ACCOUNT_ID: 'e2e-account', R2_ACCESS_KEY_ID: 'e2e-key', R2_SECRET_ACCESS_KEY: 'e2e-secret', R2_BUCKET: env.r2.bucket, R2_ENDPOINT: env.r2.url };
+        log(`  fake R2 (cloud storage) on ${env.r2.url}, bucket ${env.r2.bucket}`);
+      }
       backendPort = await pickPort(3200);
       log(`starting real Next dev server on ${backendPort} (distDir ${DIST}; first compile can take a while) ...`);
-      const backend = await startBackend({ port: backendPort, databaseUrl: pg.url, tag: 'e2e', extraEnv: { NEXT_DIST_DIR: DIST }, log });
+      const backend = await startBackend({ port: backendPort, databaseUrl: pg.url, tag: 'e2e', extraEnv: { NEXT_DIST_DIR: DIST, ...r2Env }, log });
       parts.push(() => backend.stop());
       pids.set({ backendPid: backend.pid, backendPort });
       env.backend = backend;
-      env.sandbox = await assertSandboxed(pg, backend);
+      env.sandbox = await assertSandboxed(pg, backend, { fakeR2: env.r2 || null });
       log(`  sandbox OK: ${JSON.stringify(env.sandbox.status)} (backend holds ${env.sandbox.backendConnections} connection(s) to the local DB)`);
       fs.mkdirSync(STATE, { recursive: true });
       fs.writeFileSync(CORE_FILE, JSON.stringify({ pgUrl: pg.url, backend: backend.base, backendPort, logFile: backend.logFile }));

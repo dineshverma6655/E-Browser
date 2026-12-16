@@ -23,6 +23,10 @@ export async function setNotificationChannelAsync(id, cfg) {
   E.log('push.channel', { id, ...cfg });
   return { id, ...cfg };
 }
+export async function deleteNotificationChannelAsync(id) {
+  delete P.channels[id];
+  E.log('push.channel.delete', id);
+}
 export async function getDevicePushTokenAsync() {
   E.log('push.token.request', { channels: Object.keys(P.channels) }); // channels that existed when the token was asked for
   if (P.fail) throw new Error('E_REGISTRATION_FAILED: Fetching the token failed: java.io.IOException: SERVICE_NOT_AVAILABLE');

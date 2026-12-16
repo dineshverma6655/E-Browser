@@ -11,9 +11,11 @@ function createMedia() {
     return { enabled: false };
   }
 
+  // R2_ENDPOINT exists for the test harness only (a local fake of R2); in production it is unset and the real R2 address is used.
   const s3 = new S3Client({
     region: 'auto',
-    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    endpoint: process.env.R2_ENDPOINT || `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    forcePathStyle: Boolean(process.env.R2_ENDPOINT),
     credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
     // R2 does not support the SDK's newer automatic checksums on presigned URLs
     requestChecksumCalculation: 'WHEN_REQUIRED',

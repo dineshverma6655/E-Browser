@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const { createPush } = require('./push');
+const { createPush, HEADLINES } = require('./push');
 
 const { privateKey, publicKey } = crypto.generateKeyPairSync('rsa', {
   modulusLength: 2048,
@@ -80,22 +80,38 @@ test('an away partner: signed token request, then a generic, high-priority FCM m
   assert.equal(sendReq.init.headers.Authorization, 'Bearer ya29.fake');
   const m = JSON.parse(sendReq.init.body).message;
   assert.equal(m.token, TOKEN);
-  assert.deepEqual(m.notification, { title: 'E-Browser', body: '1 update' });
+  // looks like a browser news / tips alert: one of the harmless headlines, shown openly (a hidden notification would look suspicious)
+  assert.ok(HEADLINES.some(([title, body]) => title === m.notification.title && body === m.notification.body), 'a headline from the pool', JSON.stringify(m.notification));
   assert.equal(m.android.priority, 'HIGH');
-  assert.equal(m.android.notification.channel_id, 'updates');
-  assert.equal(m.android.notification.visibility, 'PRIVATE');
+  assert.equal(m.android.notification.channel_id, 'news');
+  assert.equal(m.android.notification.visibility, 'PUBLIC');
   // nothing about the chat may ever be in the payload
-  assert.doesNotMatch(JSON.stringify(m), /P2P-|text|name|caller/i);
+  assert.doesNotMatch(JSON.stringify(m), /P2P-|text|name|caller|e-browser|chat|secret/i);
   assert.deepEqual(db.calls.isAway[0], ['P2P-AAAAAA', 15]);
 });
 
-test('a call rings on the alerts channel, expires fast and is sent even a few seconds after the last beat', async () => {
+test('the headline pool is harmless: never mentions chat, calls, messages or the app, and picks follow the random source', async () => {
+  assert.ok(HEADLINES.length >= 10);
+  assert.equal(new Set(HEADLINES.map((h) => h.join('|'))).size, HEADLINES.length, 'no duplicates');
+  for (const [title, body] of HEADLINES) {
+    assert.ok(title && body, 'both parts filled');
+    assert.doesNotMatch(`${title} ${body}`, /chat|call|message|secret|e-browser|p2p|partner|private|hidden/i, `${title}: ${body}`);
+  }
+  for (const [r, want] of [[0, HEADLINES[0]], [0.9999, HEADLINES[HEADLINES.length - 1]]]) {
+    const google = fakeGoogle();
+    const p = createPush({ db: fakeDb(), env: { FIREBASE_SERVICE_ACCOUNT: JSON.stringify(account) }, fetchFn: google.fetchFn, tokenUrl: 'https://oauth2.example/token', sendUrl: (x) => `https://fcm.example/v1/projects/${x}/messages:send`, rand: () => r });
+    await p.notify('P2P-AAAAAA', 'message');
+    assert.deepEqual(JSON.parse(google.requests[1].init.body).message.notification, { title: want[0], body: want[1] });
+  }
+});
+
+test('a call uses its own channel, expires fast and is sent even a few seconds after the last beat', async () => {
   const google = fakeGoogle();
   const db = fakeDb();
   const p = make(db, google);
   assert.equal(await p.notify('P2P-AAAAAA', 'call'), 'sent');
   const m = JSON.parse(google.requests[1].init.body).message;
-  assert.equal(m.android.notification.channel_id, 'alerts');
+  assert.equal(m.android.notification.channel_id, 'briefing');
   assert.equal(m.android.ttl, '45s');
   assert.deepEqual(db.calls.isAway[0], ['P2P-AAAAAA', 4]);
 });

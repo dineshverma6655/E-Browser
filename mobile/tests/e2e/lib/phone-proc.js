@@ -103,7 +103,12 @@ class PhoneProc {
       });
     });
     await ready;
-    const st = await this.state();
+    let st = await this.state();
+    // The identity is derived from the Android ID (async), so it can appear a moment after the hook mounted.
+    for (let i = 0; i < 100 && !st.myId; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      st = await this.state();
+    }
     this.id = st.myId;
     return this;
   }

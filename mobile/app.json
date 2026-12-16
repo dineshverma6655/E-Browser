@@ -75,7 +75,7 @@
         {
           "icon": "./assets/notification-icon.png",
           "color": "#2A6FE0",
-          "defaultChannel": "updates"
+          "defaultChannel": "news"
         }
       ],
       "expo-video",

@@ -181,6 +181,63 @@ const scenarios = [
       t.eq(await asked(F), [[CAM, MIC].sort()], 'without the startup prompts: the chat still asks for camera + microphone together');
     },
   },
+
+  {
+    name: 'identity: one phone = one account for good: reinstalling (fresh app data, same Android ID) gives the SAME id + secret and the server hands the pairing back',
+    async fn(t, X) {
+      const ANDROID_ID = 'a1b2c3d4e5f60718';
+      const P1 = await X.phone('A', { dir: 'A-install-1', env: { E2E_ANDROID_ID: ANDROID_ID } });
+      await P1.wait('s.isReady && s.myId && s.socket.registered', 20000, 'first install signs in');
+      const s1 = await P1.state();
+      const kv1 = P1.kv();
+      t.ok(ID_RE.test(s1.myId), 'id looks like P2P-XXXXXX', s1.myId);
+      t.ok(/^[a-z0-9]{40}$/.test(kv1.p2p_my_secret), 'secret is 40 chars [a-z0-9]');
+      const B = await boot(X, 'B');
+      await P1.call('pairWithPartner', B.myId);
+      await Promise.all([P1.wait(`s.partnerId === '${B.myId}'`, 15000, 'paired (A side)'), B.wait(`s.partnerId === '${s1.myId}'`, 15000, 'paired (B side)')]);
+
+      // "uninstall + install again": the process dies and ALL app data is gone (a brand-new data folder), the phone is the same
+      await P1.kill();
+      const P2 = await X.phone('A', { dir: 'A-install-2', env: { E2E_ANDROID_ID: ANDROID_ID } });
+      await P2.wait('s.isReady && s.myId && s.socket.registered', 20000, 'second install signs in');
+      const s2 = await P2.state();
+      t.eq(s2.myId, s1.myId, 'reinstall: the SAME id');
+      t.eq(P2.kv().p2p_my_secret, kv1.p2p_my_secret, 'reinstall: the SAME secret');
+      await P2.wait(`s.partnerId === '${B.myId}'`, 15000, 'pairing comes back from the server');
+      t.eq((await P2.state()).partnerId, B.myId, 'reinstall: still paired with the same partner (nothing to re-enter)');
+      const rows = (await X.db.query('SELECT count(*)::int n FROM users WHERE id=$1', [s1.myId])).rows[0].n;
+      t.eq(rows, 1, 'the server still has ONE account for this phone');
+      await B.wait('s.isPartnerOnline === true', 20000, 'B sees A online again');
+
+      // another phone (another Android ID) is another account, even with the same app
+      const C = await X.phone('C', { dir: 'C-other-phone', env: { E2E_ANDROID_ID: 'ffffffffffff0001' } });
+      await C.wait('s.isReady && s.myId && s.socket.registered', 20000, 'other phone signs in');
+      t.ok((await C.state()).myId !== s1.myId, 'a different phone gets a different id');
+      t.ok(C.kv().p2p_my_secret !== kv1.p2p_my_secret, 'and a different secret');
+    },
+  },
+
+  {
+    name: 'identity: an install that already has an identity keeps it when the app is updated; a phone without an Android ID still gets a random one',
+    async fn(t, X) {
+      // old version of the app (random identity: there was no Android ID logic yet) ...
+      const P1 = await X.phone('A', { dir: 'A-update', env: { E2E_ANDROID_ID: 'none' } });
+      await P1.wait('s.isReady && s.myId && s.socket.registered', 20000, 'old install signs in');
+      const old = await P1.state();
+      const oldSecret = P1.kv().p2p_my_secret;
+      t.ok(ID_RE.test(old.myId) && /^[a-z0-9]{40}$/.test(oldSecret), 'no Android ID: a random identity of the usual shape');
+      // ... updated in place (same app data, the phone now has an Android ID): nothing may change
+      await P1.kill();
+      const P2 = await X.phone('A', { dir: 'A-update', env: { E2E_ANDROID_ID: '0123456789abcdef' } });
+      await P2.wait('s.isReady && s.myId && s.socket.registered', 20000, 'updated install signs in');
+      t.eq((await P2.state()).myId, old.myId, 'update: the stored id is kept');
+      t.eq(P2.kv().p2p_my_secret, oldSecret, 'update: the stored secret is kept');
+      // a second phone with no Android ID gets its own random identity
+      const Q = await X.phone('B', { dir: 'B-noid', env: { E2E_ANDROID_ID: 'none' } });
+      await Q.wait('s.isReady && s.myId && s.socket.registered', 20000, 'second old-style phone');
+      t.ok((await Q.state()).myId !== old.myId, 'two phones without an Android ID do not share an identity');
+    },
+  },
 ];
 
 module.exports = { scenarios };

@@ -1,8 +1,9 @@
 // Phone alerts through Firebase Cloud Messaging (FCM, free). Used when the partner's app is closed or asleep and cannot hear the
 // long poll: a new message or an incoming call then wakes the phone with a notification.
 //
-// The notification text is deliberately boring and never contains a name or a message ("E-Browser: 1 update"): this is a
-// secret chat disguised as a browser and the lock screen is visible to everybody.
+// The notification must look like any browser's news / tips alert and never contain a name or a message: this is a secret chat
+// disguised as a browser and the lock screen is visible to everybody. So every alert (message or call) shows a harmless, evergreen
+// headline picked at random (no real events, no claims), openly on the lock screen: "content hidden" would look suspicious.
 //
 // Setup: Vercel environment variable FIREBASE_SERVICE_ACCOUNT = the whole JSON of a Firebase service-account key
 // (Firebase console -> Project settings -> Service accounts -> Generate new private key). Without it everything here is a no-op.
@@ -12,10 +13,30 @@ const SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const fcmUrl = (project) => `https://fcm.googleapis.com/v1/projects/${project}/messages:send`;
 
-// What the phone shows. channel ids are created by the app at start (mobile/src/lib/push.ts).
+// [title, headline]: what the phone shows.
+const HEADLINES = [
+  ['Weather', 'Clear skies expected this evening'],
+  ['Weather', 'Cooler tomorrow, a few showers possible'],
+  ['Weather', 'Light winds and sunshine for the weekend'],
+  ['Browser tips', '5 ways to speed up your browser'],
+  ['Browser tips', 'Clear your cache to free up space'],
+  ['Browser tips', 'Keep your tabs tidy with groups'],
+  ['Reading list', '3 new articles are waiting for you'],
+  ['Top stories', 'Your daily briefing is ready'],
+  ['Top stories', "Catch up on today's headlines"],
+  ['Technology', 'New privacy features arrive in browsers'],
+  ['Travel', 'Plan your weekend: places worth a visit'],
+  ['Health', 'Simple habits for a better night of sleep'],
+  ['Food', 'Easy 15-minute dinner ideas'],
+  ['Sports', 'Scores and highlights from the weekend'],
+  ['Science', 'Five space facts you may have missed'],
+  ['Lifestyle', 'Small changes that make mornings easier'],
+];
+
+// channel ids are created by the app at start (mobile/src/lib/push.ts); the same text pool serves both kinds.
 const KINDS = {
-  message: { channel: 'updates', tag: 'eb-updates', title: 'E-Browser', body: '1 update', ttl: '3600s' },
-  call: { channel: 'alerts', tag: 'eb-alerts', title: 'E-Browser', body: 'Update waiting', ttl: '45s' },
+  message: { channel: 'news', tag: 'eb-news', ttl: '3600s' },
+  call: { channel: 'briefing', tag: 'eb-briefing', ttl: '45s' },
 };
 
 // A heartbeat younger than this means the app is polling and gets the event within a second: no alert needed.
@@ -36,7 +57,7 @@ function readAccount(raw) {
 }
 
 // `fetchFn` / `urls` are injectable for tests.
-function createPush({ db, env = process.env, fetchFn = (...a) => fetch(...a), tokenUrl = TOKEN_URL, sendUrl = fcmUrl } = {}) {
+function createPush({ db, env = process.env, fetchFn = (...a) => fetch(...a), tokenUrl = TOKEN_URL, sendUrl = fcmUrl, rand = Math.random } = {}) {
   const account = readAccount(env.FIREBASE_SERVICE_ACCOUNT || '');
   const enabled = Boolean(account);
   if (!enabled) console.warn('> Phone alerts disabled: set FIREBASE_SERVICE_ACCOUNT (Firebase service-account JSON).');
@@ -63,18 +84,19 @@ function createPush({ db, env = process.env, fetchFn = (...a) => fetch(...a), to
 
   async function sendTo(token, kind, bearer) {
     const k = KINDS[kind];
+    const [title, body] = HEADLINES[Math.floor(rand() * HEADLINES.length)];
     const r = await fetchFn(sendUrl(account.project), {
       method: 'POST',
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: {
           token,
-          notification: { title: k.title, body: k.body },
+          notification: { title, body },
           data: { k: kind },
           android: {
             priority: 'HIGH',
             ttl: k.ttl,
-            notification: { channel_id: k.channel, tag: k.tag, visibility: 'PRIVATE', notification_priority: 'PRIORITY_HIGH' },
+            notification: { channel_id: k.channel, tag: k.tag, visibility: 'PUBLIC', notification_priority: 'PRIORITY_HIGH' },
           },
         },
       }),
@@ -117,4 +139,4 @@ function createPush({ db, env = process.env, fetchFn = (...a) => fetch(...a), to
   };
 }
 
-module.exports = { createPush, KINDS };
+module.exports = { createPush, KINDS, HEADLINES };

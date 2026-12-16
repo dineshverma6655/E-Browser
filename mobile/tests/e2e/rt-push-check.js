@@ -31,7 +31,7 @@ async function main() {
     process.env.DATABASE_URL = pg.url;
     delete process.env.DATABASE_SSL;
     const { createDb } = require(path.join(SERVER, 'db'));
-    const { createPush } = require(path.join(SERVER, 'push'));
+    const { createPush, HEADLINES } = require(path.join(SERVER, 'push'));
     const { createRt } = require(path.join(SERVER, 'rt'));
     const db = createDb();
     await db.init?.();
@@ -96,8 +96,9 @@ async function main() {
     ok(m && m.auth === 'Bearer ya29.fake', 'with the OAuth token');
     const body = m && m.body.message;
     eq(body && body.token, t2, "addressed to B's CURRENT token");
-    eq(body && body.notification, { title: 'E-Browser', body: '1 update' }, 'generic text: "E-Browser" / "1 update"');
-    eq(body && body.android && body.android.notification && body.android.notification.channel_id, 'updates', 'channel "updates"');
+    ok(body && HEADLINES.some(([t, b]) => t === body.notification.title && b === body.notification.body), 'text is a harmless news-style headline from the pool', body && body.notification);
+    eq(body && body.android && body.android.notification && body.android.notification.channel_id, 'news', 'channel "news"');
+    eq(body && body.android.notification.visibility, 'PUBLIC', 'shown openly on the lock screen (hidden content would look suspicious)');
     eq(body && body.android && body.android.priority, 'HIGH', 'high priority (wakes a dozing phone)');
     const flat = JSON.stringify(m);
     ok(!flat.includes('must never leave') && !flat.includes(A.id) && !flat.includes(B.id), 'no message text and no user ids anywhere in the push');
@@ -138,8 +139,9 @@ async function main() {
     await pg.query("UPDATE users SET online_at = now() - interval '6 seconds' WHERE id = $1", [B.id]);
     await call(A, 'start-call', { video: false });
     eq(sent.length, 1, 'callee silent for 6 s -> push (calls use a 4 s grace, messages 15 s)');
-    eq(sent[0] && sent[0].body.message.android.notification.channel_id, 'alerts', 'channel "alerts"');
-    eq(sent[0] && sent[0].body.message.notification, { title: 'E-Browser', body: 'Update waiting' }, 'generic call text');
+    eq(sent[0] && sent[0].body.message.android.notification.channel_id, 'briefing', 'channel "briefing"');
+    const cn = sent[0] && sent[0].body.message.notification;
+    ok(cn && HEADLINES.some(([t, b]) => t === cn.title && b === cn.body), 'a call alert is also just a news-style headline (nothing says "call")', cn);
     await call(A, 'end-call', {});
 
     console.log('\nmessage grace: a phone silent for only 6 s is not woken for a message');

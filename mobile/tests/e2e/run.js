@@ -28,7 +28,8 @@ const PROFILES = {
   'mobile-4g': { delayMs: 120, jitterMs: 60 },
 };
 
-const MODULES = ['identity', 'messages', 'persistence', 'media', 'calls', 'network', 'alerts'];
+// `--cloud` = the backend gets cloud storage (a local FAKE of R2) and ONLY the 'cloud' group runs; without it cloud stays off and 'cloud' is skipped.
+const MODULES = flag('--cloud') ? ['cloud'] : ['identity', 'messages', 'persistence', 'media', 'calls', 'network', 'alerts'];
 const specs = MODULES.flatMap((m) => require(`./scenarios/${m}`).scenarios.map((s) => ({ group: m, ...s })));
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
@@ -157,7 +158,7 @@ process.on('uncaughtException', async (e) => {
     const b = await build();
     console.log(`built dist/phone.cjs from ${b.appFiles.length} files of mobile/src (the real hook + libs + rtc)`);
     console.log('=== environment ===');
-    base = await startEnv({ log: (m) => console.log(m), attach: flag('--attach') });
+    base = await startEnv({ log: (m) => console.log(m), attach: flag('--attach'), cloud: flag('--cloud') });
     teardown = async () => base && base.stop();
     // first request of each API route compiles it (next dev)
     const w0 = Date.now();

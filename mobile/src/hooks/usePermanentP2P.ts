@@ -22,6 +22,7 @@ import { callService } from '../lib/callService';
 import { withSystemDialog } from '../lib/systemDialog';
 import { startupPermissionsAsked } from '../lib/permissions';
 import { clearAlerts, getAlertToken, onAlertTokenChange } from '../lib/push';
+import { deviceIdentity } from '../lib/deviceIdentity';
 import { ChunkWriter, dataUrlToFile, deleteMedia, downloadToMedia, importToMedia, isDataUrl, isFileUri, parseDataUrl, readChunks, uploadFile, fileSize, base64Size } from '../lib/files';
 import { Peer, DataConnection, MediaConnection, type IceServer } from '../rtc/peer';
 import type { ChatMessage, PeerMediaStatus, CallLogEntry, ReplyRef, CallState, LocalFile } from '../types';
@@ -114,13 +115,15 @@ function messageSignature(m: ChatMessage): string {
   ].join('|');
 }
 
-function createIdentity() {
-  const id = `P2P-${randomString(6, ID_ALPHABET)}`;
-  const secret = randomString(40, 'abcdefghijklmnopqrstuvwxyz0123456789');
+function saveIdentity(id: string, secret: string) {
   kv.set('p2p_my_permanent_id', id);
   kv.set('p2p_my_secret', secret);
   kv.remove('p2p_my_partner_id');
   return { id, secret };
+}
+// Random identity: only for a phone without a usable Android ID, and when the server says an ID is already taken.
+function createIdentity() {
+  return saveIdentity(`P2P-${randomString(6, ID_ALPHABET)}`, randomString(40, 'abcdefghijklmnopqrstuvwxyz0123456789'));
 }
 
 /** Local files that belong to a message (only files this app created are ever deleted). */
@@ -234,18 +237,28 @@ export function usePermanentP2P() {
   }, []);
 
   // 1. Permanent identity (ID + secret) lives in this device's storage
+  // A fresh install derives it from the phone's Android ID (see lib/deviceIdentity.ts), so reinstalling the app on the same phone
+  // gives the same account back; an install that already has one keeps it.
   useEffect(() => {
-    let id = kv.get('p2p_my_permanent_id');
-    let secret = kv.get('p2p_my_secret');
-    if (!id || !secret) {
-      ({ id, secret } = createIdentity());
-    }
-    secretRef.current = secret;
-    setMyId(id);
-    const storedPartner = kv.get('p2p_my_partner_id');
-    partnerRef.current = storedPartner;
-    setPartnerId(storedPartner);
-    setIsReady(true);
+    let cancelled = false;
+    (async () => {
+      let id = kv.get('p2p_my_permanent_id');
+      let secret = kv.get('p2p_my_secret');
+      if (!id || !secret) {
+        const bound = await deviceIdentity(ID_ALPHABET);
+        ({ id, secret } = bound ? saveIdentity(bound.id, bound.secret) : createIdentity());
+      }
+      if (cancelled) return;
+      secretRef.current = secret;
+      setMyId(id);
+      const storedPartner = kv.get('p2p_my_partner_id');
+      partnerRef.current = storedPartner;
+      setPartnerId(storedPartner);
+      setIsReady(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const appendMessage = useCallback((msg: ChatMessage) => {
@@ -1082,8 +1095,8 @@ export function usePermanentP2P() {
       callVideoRef.current = video !== false;
       setIsVideoCall(video !== false);
       updateCallState('incoming');
+      // Vibration only: a ringtone would tell everybody around that this is a call app (stopRingtone below stays harmless).
       Vibration.vibrate([0, 400, 200, 400, 200, 400]);
-      callAudio.startRingtone();
     };
 
     const onCallAccepted = async () => {

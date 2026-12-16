@@ -147,7 +147,8 @@ const scenarios = [
       // B declines
       await connect(A, B, true, { accept: false });
       t.eq((await A.state()).callState, 'calling', 'A is calling');
-      t.ok((await B.rec({ kinds: ['incall.startRingtone'] })).length >= 1 && (await B.rec({ kinds: ['vibrate'] })).length >= 1, 'B rings and vibrates');
+      t.ok((await B.rec({ kinds: ['vibrate'] })).length >= 1, 'B vibrates');
+      t.eq((await B.rec({ kinds: ['incall.startRingtone'] })).length, 0, 'B plays NO ringtone (the phone must never reveal that this is a call app)');
       await B.call('declineCall');
       await Promise.all([A.wait("s.callState === 'idle'", 10000, 'A back to idle'), B.wait("s.callState === 'idle'", 10000)]);
       t.ok(true, 'both idle after the decline');
@@ -159,7 +160,7 @@ const scenarios = [
       await sleep(600);
       await A.call('endCall');
       await Promise.all([A.wait("s.callState === 'idle'", 10000), B.wait("s.callState === 'idle'", 10000, 'B stops ringing')]);
-      t.ok((await B.rec({ kinds: ['incall.stopRingtone'] })).length >= 1, "B's ringtone was stopped");
+      t.eq((await B.rec({ kinds: ['incall.startRingtone'] })).length, 0, 'B never played a ringtone, not even for the cancelled call');
       for (let i = 0; i < 40 && (await db.activeCalls(X, A.myId)).length > 0; i++) await sleep(250); // the direct hang-up is faster than the server request
       calls = await db.calls(X, A.myId);
       t.eq(calls.map((c) => c.status), ['declined', 'missed'], 'server log: the cancelled call counts as missed');

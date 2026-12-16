@@ -267,8 +267,9 @@ export function ChatSheet(props: ChatSheetProps) {
     for (const file of images) {
       try {
         onSendPhoto?.(await compressImage(file.uri));
-      } catch {
-        onNotice?.('One of the photos could not be read.');
+      } catch (e) {
+        // the reason is shown too: this is what tells us what is wrong on a real phone
+        onNotice?.(`One of the photos could not be read (${String((e as { message?: string })?.message || e).slice(0, 70)}).`);
       }
     }
     for (const file of videos) {
